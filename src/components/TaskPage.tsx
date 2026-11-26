@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from 'react'
+import { BackIcon, CollapseIcon, DownloadIcon, ExpandIcon, TrashIcon } from '../icons'
+import { CategoryChoices } from './CategoryChoices'
+import { PageEditor } from './PageEditor'
+import {
+  categoryName,
+  dueInfo,
+  groupName,
+  tint,
+  type CategoryItem,
+  type Group,
+  type Task,
+} from '../domain'
+
+type TaskPageProps = {
+  task: Task
+  groups: Group[]
+  categories: CategoryItem[]
+  parentTitle: string
+  autoFocusTitle: boolean
+  expanded: boolean
+  onToggleExpand: () => void
+  onChange: (patch: Partial<Task>) => void
+  onBack: () => void
+  onDelete: () => void
+}
+
+export function TaskPage({ task, groups, categories, parentTitle, autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
+  const [tagDraft, setTagDraft] = useState('')
+  const bodyRef = useRef(task.body)
+  const due = dueInfo(task.due, task.status)
+
+  useEffect(() => {
+    if (!autoFocusTitle) return
+    document.getElementById('task-title')?.focus()
+  }, [autoFocusTitle, task.id])
+
+  function addTag(raw: string) {
+    const tag = raw.trim().slice(0, 20)
+    if (!tag || task.tags.includes(tag)) return
+    onChange({ tags: [...task.tags, tag] })
+    setTagDraft('')
+  }
+
+  return (
+    <article className={expanded ? 'page full' : 'page peek'} aria-label={parentTitle}>
+      <div className="page-bar">
+        <button type="button" className="icon-btn" aria-label="返回" onClick={onBack}>
+          <BackIcon />
+        </button>
+        <button type="button" className="icon-btn" aria-pressed={expanded} aria-label={expanded ? '半屏' : '全屏'} onClick={onToggleExpand}>
+          {expanded ? <CollapseIcon /> : <ExpandIcon />}
+        </button>
+        <button type="button" className="icon-btn" aria-label="导出 Markdown" onClick={() => downloadMarkdown(task.title, bodyRef.current)}>
+          <DownloadIcon />
+        </button>
+        <button type="button" className="icon-btn danger page-delete" aria-label="删除" onClick={onDelete}>
+          <TrashIcon />
+        </button>
+      </div>
+      <div className="page-scroll">
+        <div className="page-inner">
+          <label className="sr-only" htmlFor="task-title">
+            标题
+          </label>
+          <input
+            id="task-title"
+            className="page-title"
+            value={task.title}
+            placeholder=""
+            autoComplete="off"
+            onChange={(event) => onChange({ title: event.target.value })}
+          />
+          <div className="page-props">
+            <label className="field">
+              <span>状态</span>
+              <select
+                value={task.status}
+                style={{ backgroundColor: tint(groups.find((group) => group.id === task.status)?.color ?? '#8a8478', 0.2) }}
+                onChange={(event) => {
+                  if (groups.some((group) => group.id === event.target.value)) onChange({ status: event.target.value })
+                }}
+              >
+                {groups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {groupName(groups, group.id)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="field">
+              <span>分类</span>
+              <CategoryChoices
+                label="分类"
+                value={task.category}
+                options={categories.map((item) => ({ id: item.id, label: categoryName(categories, item.id) }))}
+                onChange={(id) => {
+                  if (categories.some((item) => item.id === id)) onChange({ category: id })
+                }}
+              />
+            </div>
+            <label className="field">
+              <span>日期</span>
+              <input type="date" value={task.due} onChange={(event) => onChange({ due: event.target.value })} />
+              {due.tone !== 'later' && due.tone !== 'done' && <span className={`due tone-${due.tone}`}>{due.text}</span>}
+            </label>
+            <div className="field page-tags">
+              <span id="tag-label">标签</span>
+              <div className="tag-list">
+                {task.tags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className="tag tag-btn"
+                    onClick={() => onChange({ tags: task.tags.filter((item) => item !== tag) })}
+                  >
+                    {tag}
+                    <span className="sr-only">，移除</span>
+                  </button>
+                ))}
+                <form
+                  className="tag-add"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    addTag(tagDraft)
+                  }}
+                >
+                  <input
+                    aria-labelledby="tag-label"
+                    value={tagDraft}
+                    placeholder="添加标签"
+                    autoComplete="off"
+                    onChange={(event) => setTagDraft(event.target.value)}
+                  />
+                </form>
+              </div>
+            </div>
+          </div>
+          <PageEditor
+            key={task.id}
+            initial={task.body}
+            onMarkdown={(body) => {
+              bodyRef.current = body
+              onChange({ body })
+            }}
+          />
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function downloadMarkdown(title: string, body: string) {
+  const name = title.trim().replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim() || '任务'
+  const heading = title.trim()
+  const text = heading ? `# ${heading}\n\n${body.trim()}\n` : `${body.trim()}\n`
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${name}.md`
+  link.click()
+  URL.revokeObjectURL(url)
+}

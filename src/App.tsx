@@ -1,0 +1,533 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BoardView } from './components/BoardView'
+import { CategoryChoices } from './components/CategoryChoices'
+import { TableView } from './components/TableView'
+import { TaskPage } from './components/TaskPage'
+import {
+  categoryName,
+  createTask,
+  defaultCategories,
+  defaultGroups,
+  displayTitle,
+  filterTasks,
+  groupName,
+  insertTask,
+  placeTask,
+  sortTasks,
+  uid,
+  type Category,
+  type CategoryItem,
+  type Group,
+  type SortKey,
+  type SortState,
+  type Status,
+  type Task,
+} from './domain'
+import { loadTasks, saveCategories, saveGroups, saveTasks } from './persistence'
+import { BoardIcon, PlusIcon, SearchIcon, TableIcon } from './icons'
+
+type Toast = { message: string; undo?: () => void }
+type ViewMode = 'board' | 'table'
+
+export default function App() {
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [groups, setGroups] = useState<Group[]>(defaultGroups)
+  const [categories, setCategories] = useState<CategoryItem[]>(defaultCategories)
+  const [ready, setReady] = useState(false)
+  const [bootError, setBootError] = useState('')
+  const [bootAttempt, setBootAttempt] = useState(0)
+  const hydrated = useRef(false)
+  const [view, setView] = useState<ViewMode>('board')
+  const [sort, setSort] = useState<SortState>({ key: null, dir: 'asc' })
+  const [query, setQuery] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState<Category | 'all'>('all')
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [creatingId, setCreatingId] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [toast, setToast] = useState<Toast | null>(null)
+  const draftSnapshot = useRef<Task | null>(null)
+
+  useEffect(() => {
+    let ignore = false
+    loadTasks()
+      .then((loaded) => {
+        if (ignore) return
+        hydrated.current = true
+        setTasks(loaded.tasks)
+        setGroups(loaded.groups)
+        setCategories(loaded.categories)
+        setReady(true)
+      })
+      .catch((error: unknown) => {
+        if (ignore) return
+        setBootError(error instanceof Error ? error.message : '读取本机数据库失败')
+      })
+    return () => {
+      ignore = true
+    }
+  }, [bootAttempt])
+
+  useEffect(() => {
+    if (!hydrated.current) return
+    saveTasks(tasks).catch(() => {
+      setToast({ message: '没能写入本机数据库' })
+    })
+  }, [tasks])
+
+  useEffect(() => {
+    if (!hydrated.current) return
+    saveGroups(groups).catch(() => {
+      setToast({ message: '没能写入本机数据库' })
+    })
+  }, [groups])
+
+  useEffect(() => {
+    if (!hydrated.current) return
+    saveCategories(categories).catch(() => {
+      setToast({ message: '没能写入本机数据库' })
+    })
+  }, [categories])
+
+  const openTaskRecord = tasks.find((task) => task.id === openId) ?? null
+
+  useEffect(() => {
+    const current = openTaskRecord ? displayTitle(openTaskRecord) : ''
+    document.title = current ? `${current} · 项目计划` : '项目计划'
+  }, [openTaskRecord])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), toast.undo ? 6000 : 2800)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  const dropUntouchedDraft = useCallback(() => {
+    const snap = draftSnapshot.current
+    if (!snap) return
+    draftSnapshot.current = null
+    setCreatingId(null)
+    setTasks((current) =>
+      current.filter((task) => task.id !== snap.id || task.title.trim() !== '' || task.body.trim() !== ''),
+    )
+  }, [])
+
+  const closeDrawer = useCallback(() => {
+    dropUntouchedDraft()
+    setExpanded(false)
+    setOpenId(null)
+  }, [dropUntouchedDraft])
+
+  const openTask = useCallback(
+    (id: string) => {
+      if (draftSnapshot.current?.id !== id) dropUntouchedDraft()
+      setExpanded(false)
+      setOpenId(id)
+    },
+    [dropUntouchedDraft],
+  )
+
+  const addTask = useCallback(
+    (partial?: Partial<Omit<Task, 'id'>>) => {
+      dropUntouchedDraft()
+      const task = createTask({
+        status: groups[0]?.id ?? 'plan',
+        category: categoryFilter === 'all' ? (categories[0]?.id ?? 'work') : categoryFilter,
+        ...partial,
+      })
+      draftSnapshot.current = task
+      setTasks((current) => insertTask(current, task))
+      setCreatingId(task.id)
+      setExpanded(false)
+      setOpenId(task.id)
+    },
+    [categories, categoryFilter, dropUntouchedDraft, groups],
+  )
+
+  const patchTask = useCallback((id: string, patch: Partial<Task>) => {
+    setTasks((current) => current.map((task) => (task.id === id ? { ...task, ...patch } : task)))
+  }, [])
+
+  const moveTask = useCallback(
+    (id: string, status: Status, beforeId: string | null) => {
+      const task = tasks.find((item) => item.id === id)
+      if (!task) return
+      const placed = placeTask(tasks, id, status, beforeId)
+      if (!placed) return
+      setTasks(placed)
+      if (task.status !== status) {
+        const label = displayTitle(task)
+        setToast({ message: label ? `已把「${label}」移到「${groupName(groups, status)}」` : `已移到「${groupName(groups, status)}」` })
+      }
+    },
+    [groups, tasks],
+  )
+
+  const renameGroup = useCallback((id: string, name: string) => {
+    setGroups((current) => current.map((group) => (group.id === id ? { ...group, name } : group)))
+  }, [])
+
+  const recolorGroup = useCallback((id: string, color: string) => {
+    setGroups((current) => current.map((group) => (group.id === id ? { ...group, color } : group)))
+  }, [])
+
+  const addGroup = useCallback((name: string, color: string) => {
+    const trimmed = name.trim().slice(0, 20)
+    if (!trimmed || !/^#[0-9a-f]{6}$/i.test(color)) return
+    setGroups((current) => [...current, { id: uid('group'), name: trimmed, color: color.toLowerCase() }])
+  }, [])
+
+  const removeGroup = useCallback(
+    (id: string) => {
+      const fallback = groups.find((group) => group.id !== id)?.id
+      if (!fallback) return
+      setGroups((current) => current.filter((group) => group.id !== id))
+      setTasks((current) => current.map((task) => (task.status === id ? { ...task, status: fallback } : task)))
+    },
+    [groups],
+  )
+
+  const removeTask = useCallback(
+    (id: string) => {
+      const index = tasks.findIndex((task) => task.id === id)
+      if (index < 0) return
+      const task = tasks[index]
+      if (draftSnapshot.current?.id === id) draftSnapshot.current = null
+      setTasks((current) => current.filter((item) => item.id !== id))
+      setExpanded(false)
+      setOpenId(null)
+      setCreatingId(null)
+      setToast({
+        message: displayTitle(task) ? `已删除「${displayTitle(task)}」` : '已删除这条任务',
+        undo: () => {
+          setTasks((current) => {
+            if (current.some((item) => item.id === task.id)) return current
+            const next = current.slice()
+            next.splice(Math.min(index, next.length), 0, task)
+            return next
+          })
+          setToast({ message: '已撤销删除' })
+        },
+      })
+    },
+    [tasks],
+  )
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        const target = event.target
+        if (target instanceof HTMLElement && target.closest('input, textarea, select')) {
+          target.blur()
+          return
+        }
+        if (openId && expanded) {
+          setExpanded(false)
+          return
+        }
+        if (openId) closeDrawer()
+        return
+      }
+      if (event.key !== 'n' && event.key !== 'N') return
+      if (event.metaKey || event.ctrlKey || event.altKey || openId) return
+      const target = event.target
+      if (target instanceof HTMLElement && target.closest('input, textarea, select')) return
+      event.preventDefault()
+      addTask()
+    }
+    function blockSave(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', blockSave, true)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', blockSave, true)
+    }
+  }, [addTask, closeDrawer, expanded, openId])
+
+  const filtered = useMemo(
+    () => filterTasks(tasks, query, categoryFilter, groups, categories),
+    [categories, categoryFilter, groups, query, tasks],
+  )
+  const sorted = useMemo(() => sortTasks(filtered, sort, groups, categories), [categories, filtered, groups, sort])
+  const filtersActive = query.trim() !== '' || categoryFilter !== 'all'
+  const activeCategory = categoryFilter === 'all' ? '' : categoryName(categories, categoryFilter)
+
+  const renameCategory = useCallback((id: string, name: string) => {
+    setCategories((current) => current.map((item) => (item.id === id ? { ...item, name: name.slice(0, 20) } : item)))
+  }, [])
+
+  const addCategory = useCallback((name: string) => {
+    const trimmed = name.trim().slice(0, 20)
+    if (!trimmed) return
+    setCategories((current) => [...current, { id: uid('cat'), name: trimmed }])
+  }, [])
+
+  const removeCategory = useCallback(
+    (id: string) => {
+      const fallback = categories.find((item) => item.id !== id)?.id
+      if (!fallback) return
+      setCategories((current) => current.filter((item) => item.id !== id))
+      setTasks((current) => current.map((task) => (task.category === id ? { ...task, category: fallback } : task)))
+      if (categoryFilter === id) setCategoryFilter('all')
+    },
+    [categories, categoryFilter],
+  )
+  function toggleSort(key: SortKey) {
+    setSort((current) => {
+      if (current.key !== key) return { key, dir: 'asc' }
+      if (current.dir === 'asc') return { key, dir: 'desc' }
+      return { key: null, dir: 'asc' }
+    })
+  }
+
+  function clearFilters() {
+    setQuery('')
+    setCategoryFilter('all')
+  }
+
+  function addInColumn(status: Status) {
+    if (groups.some((group) => group.id === status)) addTask({ status })
+  }
+
+  if (!ready) {
+    return (
+      <div className="app">
+        <div className="boot">
+          <p role="status">{bootError || '正在读取本机数据库…'}</p>
+          {bootError && (
+            <button type="button" className="btn" onClick={() => setBootAttempt((current) => current + 1)}>
+              重试
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <a className="skip" href="#main">
+        跳到主要内容
+      </a>
+      <div className="app">
+        <div className={openTaskRecord && !expanded ? 'workspace has-peek' : 'workspace'} id="main" tabIndex={-1}>
+          <div
+            className="home"
+            inert={openTaskRecord && expanded ? true : undefined}
+            onClick={(event) => {
+              if (!openId || expanded) return
+              const target = event.target
+              if (!(target instanceof Element)) return
+              if (target.closest('a, button, input, textarea, select, label, [role="button"]')) return
+              closeDrawer()
+            }}
+          >
+              <header className="top">
+                <div className="night-banner">
+                  <StarryNight />
+                  <h1>
+                    <span className="night-emoji" aria-hidden="true">
+                      📝
+                    </span>
+                    项目计划
+                  </h1>
+                </div>
+                <div className="toolbar">
+                  <CategoryChoices
+                    label="分类"
+                    value={categoryFilter}
+                    options={[{ id: 'all', label: '全部' }, ...categories.map((item) => ({ id: item.id, label: categoryName(categories, item.id) }))]}
+                    onChange={(id) => {
+                      if (id === 'all' || categories.some((item) => item.id === id)) setCategoryFilter(id)
+                    }}
+                    onRename={renameCategory}
+                    onDelete={removeCategory}
+                    onCreate={addCategory}
+                  />
+                  <div className="cluster">
+                    <fieldset className="segment">
+                      <legend>视图</legend>
+                      <label>
+                        <input
+                          type="radio"
+                          name="plan-view"
+                          value="board"
+                          checked={view === 'board'}
+                          onChange={() => setView('board')}
+                        />
+                        <BoardIcon />
+                        看板
+                      </label>
+                      <label>
+                        <input
+                          type="radio"
+                          name="plan-view"
+                          value="table"
+                          checked={view === 'table'}
+                          onChange={() => setView('table')}
+                        />
+                        <TableIcon />
+                        表格
+                      </label>
+                    </fieldset>
+                  </div>
+                  <div className="cluster">
+                    <label className="field search">
+                      <span className="sr-only">搜索任务</span>
+                      <SearchIcon />
+                      <input
+                        value={query}
+                        placeholder="搜索标题、标签或正文"
+                        onChange={(event) => setQuery(event.target.value)}
+                      />
+                    </label>
+                    <button type="button" className="btn primary" aria-keyshortcuts="N" onClick={() => addTask()}>
+                      <PlusIcon />
+                      新建任务
+                      <kbd>N</kbd>
+                    </button>
+                  </div>
+                </div>
+              </header>
+              <div className="view">
+                {view === 'board' && !(filtered.length === 0 && filtersActive) ? (
+                  <BoardView
+                    groups={groups}
+                    tasks={filtered}
+                    onOpen={openTask}
+                    onMove={moveTask}
+                    onAdd={addInColumn}
+                    onRename={(id, title) => patchTask(id, { title })}
+                    onDelete={removeTask}
+                    pendingTitleEdit={null}
+                    onAddGroup={addGroup}
+                    onRenameGroup={renameGroup}
+                    onRecolorGroup={recolorGroup}
+                    onDeleteGroup={removeGroup}
+                  />
+                ) : filtered.length === 0 ? (
+                  <div className="empty">
+                    <h2>{query.trim() ? '没有匹配的任务' : activeCategory ? `「${activeCategory}」里还没有任务` : '还没有任务'}</h2>
+                    <p>
+                      {filtersActive
+                        ? '换个分类，或把筛选清掉。'
+                        : '新建一条任务，它会同时出现在看板和表格里。'}
+                    </p>
+                    <div className="cluster">
+                      {filtersActive && (
+                        <button type="button" className="btn" onClick={clearFilters}>
+                          清除筛选
+                        </button>
+                      )}
+                      <button type="button" className="btn primary" onClick={() => addTask()}>
+                        新建任务
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <TableView
+                    groups={groups}
+                    categories={categories}
+                    tasks={sorted}
+                    sort={sort}
+                    onSort={toggleSort}
+                    onOpen={openTask}
+                    onPatch={patchTask}
+                  />
+                )}
+              </div>
+          </div>
+          {openTaskRecord && (
+            <TaskPage
+              key={openTaskRecord.id}
+              task={openTaskRecord}
+              groups={groups}
+              categories={categories}
+              parentTitle="项目计划"
+              autoFocusTitle={creatingId === openTaskRecord.id}
+              expanded={expanded}
+              onToggleExpand={() => setExpanded((current) => !current)}
+              onChange={(patch) => patchTask(openTaskRecord.id, patch)}
+              onBack={closeDrawer}
+              onDelete={() => removeTask(openTaskRecord.id)}
+            />
+          )}
+        </div>
+      </div>
+      <div className="toast-region" aria-live="polite">
+        {toast && (
+          <div className="toast">
+            <p>{toast.message}</p>
+            {toast.undo && (
+              <button type="button" onClick={toast.undo}>
+                撤销
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function StarryNight() {
+  const stars = [
+    [250, 58, 5],
+    [430, 108, 3.5],
+    [590, 46, 6],
+    [760, 96, 4],
+    [940, 54, 5],
+    [1088, 118, 3.5],
+  ] as const
+  return (
+    <svg className="night-art" viewBox="0 0 1440 220" preserveAspectRatio="xMinYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="night-sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#0c2146" />
+          <stop offset="48%" stopColor="#163e78" />
+          <stop offset="100%" stopColor="#0e2c58" />
+        </linearGradient>
+        <radialGradient id="moon-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#f4e2a2" stopOpacity="0.55" />
+          <stop offset="100%" stopColor="#f4e2a2" stopOpacity="0" />
+        </radialGradient>
+        <filter id="night-brush" x="-4%" y="-25%" width="108%" height="150%">
+          <feTurbulence type="turbulence" baseFrequency="0.008 0.02" numOctaves="2" seed="4" result="noise" />
+          <feDisplacementMap in="SourceGraphic" in2="noise" scale="7" />
+        </filter>
+        <mask id="moon-cut">
+          <rect width="1440" height="220" fill="black" />
+          <circle cx="1268" cy="72" r="28" fill="white" />
+          <circle cx="1284" cy="62" r="24" fill="black" />
+        </mask>
+      </defs>
+      <rect width="1440" height="220" fill="url(#night-sky)" />
+      <g filter="url(#night-brush)">
+        <path d="M-20 36c180-48 250 78 460 28s250-92 470-18 280 70 500 6" fill="none" stroke="#1d4f92" strokeWidth="42" strokeLinecap="round" />
+        <path d="M-30 92c160 62 300-70 520-6s300 100 500 16 280-90 450-8" fill="none" stroke="#3f7ec4" strokeWidth="22" strokeLinecap="round" />
+        <path d="M0 150c190-30 280 55 500 8s300-70 500-4 250 48 450 10" fill="none" stroke="#16386e" strokeWidth="30" strokeLinecap="round" />
+        <path d="M40 70c140-36 220 40 360 6s180-52 340-8 200 46 360 4 180-40 320-6" fill="none" stroke="#d7e6f6" strokeWidth="7" strokeLinecap="round" opacity="0.85" />
+        <path d="M80 128c150 28 240-48 400-6s220 54 390 4 210-40 340-4 160 24 250 8" fill="none" stroke="#e6c86a" strokeWidth="6" strokeLinecap="round" opacity="0.8" />
+        <path d="M1188 28c48-22 108-8 112 36 4 40-40 62-78 48-28-10-40-46-16-66 16-14 48-12 70-2" fill="none" stroke="#8eb7e4" strokeWidth="10" strokeLinecap="round" />
+        <path d="M1210 48c28-8 52 8 50 28-2 16-18 26-34 20" fill="none" stroke="#f3e6b4" strokeWidth="5" strokeLinecap="round" />
+      </g>
+      <circle cx="1268" cy="72" r="58" fill="url(#moon-glow)" />
+      <circle cx="1268" cy="72" r="28" fill="#f6e7aa" mask="url(#moon-cut)" />
+      <g>
+        {stars.map(([cx, cy, r]) => (
+          <g key={`${cx}-${cy}`}>
+            <circle cx={cx} cy={cy} r={r * 4.4} fill="none" stroke="#f3e4ae" strokeWidth="2.4" opacity="0.28" />
+            <circle cx={cx} cy={cy} r={r * 2.5} fill="none" stroke="#f8efcf" strokeWidth="2" opacity="0.55" />
+            <circle cx={cx} cy={cy} r={r} fill="#fff6d4" />
+            <circle cx={cx} cy={cy} r={r * 0.38} fill="#fff" />
+          </g>
+        ))}
+      </g>
+      <path fill="#0c2418" d="M18 220c-8-70 4-120 28-188 6 62 34 28 22-8 18 48 8 96 34 132 16-28 10-70 26-108 4 58 28 96 16 172H18z" />
+      <path fill="#143222" opacity="0.85" d="M46 220c2-80 16-120 8-170 14 54 8 110 20 170H46z" />
+    </svg>
+  )
+}
