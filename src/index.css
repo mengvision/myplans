@@ -238,6 +238,22 @@ button, label, .card { touch-action: manipulation; }
   text-shadow: 0 2px 14px rgba(6, 16, 36, 0.5);
 }
 
+.night-link {
+  margin-left: 8px;
+  padding: 4px 12px;
+  border: 1px solid rgba(246, 241, 228, 0.45);
+  border-radius: 999px;
+  color: #f6f1e4;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-decoration: none;
+  text-shadow: none;
+}
+
+.night-link:hover { background: rgba(246, 241, 228, 0.14); }
+
 .night-emoji {
   font-size: 34px;
   line-height: 1;
@@ -268,6 +284,10 @@ h1 {
   align-items: flex-end;
   padding: 0 24px;
 }
+
+.toolbar.note-bar { align-items: center; }
+
+.toolbar.note-bar .lede { margin: 0; }
 
 .cluster {
   display: flex;
@@ -1261,6 +1281,65 @@ textarea {
 }
 
 .page-inner { max-width: 46rem; margin: 0 auto; }
+
+.note-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.note-list {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 8px 24px 48px;
+}
+
+.note-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 16px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.note-row:hover { background: #f4f1ea; }
+
+.note-date {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.note-title {
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.note-excerpt {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.note-when { display: block; margin: 0 0 4px; }
+
+.note-when input {
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
 
 .page-title {
   width: 100%;

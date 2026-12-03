@@ -6,18 +6,19 @@ import '@milkdown/crepe/theme/classic.css'
 
 type PageEditorProps = {
   initial: string
+  placeholder?: string
   onMarkdown: (markdown: string) => void
 }
 
-export function PageEditor({ initial, onMarkdown }: PageEditorProps) {
+export function PageEditor({ initial, placeholder, onMarkdown }: PageEditorProps) {
   return (
     <MilkdownProvider>
-      <CrepeBody initial={initial} onMarkdown={onMarkdown} />
+      <CrepeBody initial={initial} placeholder={placeholder} onMarkdown={onMarkdown} />
     </MilkdownProvider>
   )
 }
 
-function CrepeBody({ initial, onMarkdown }: PageEditorProps) {
+function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
   const initialRef = useRef(initial)
   const notify = useRef(onMarkdown)
   useEffect(() => {
@@ -30,7 +31,7 @@ function CrepeBody({ initial, onMarkdown }: PageEditorProps) {
       defaultValue: initialRef.current,
       featureConfigs: {
         [Crepe.Feature.Placeholder]: {
-          text: '输入 / 插入标题、列表或表格',
+          text: placeholder ?? '输入 / 插入标题、列表或表格',
         },
       },
     })

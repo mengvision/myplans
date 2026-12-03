@@ -70,6 +70,12 @@ export const defaultCategories: CategoryItem[] = [
 
 export const suggestedTags = ['设计', '研发', '文案', '数据', '合规', '研究', '购买', '发布']
 
+export const noteCategory = 'note'
+
+export function isNote(task: { category: string }): boolean {
+  return task.category === noteCategory
+}
+
 export function isStatus(value: unknown): value is Status {
   return typeof value === 'string' && value.trim() !== ''
 }
@@ -234,6 +240,23 @@ export function filterTasks(
 
 function compareText(a: string, b: string): number {
   return a.localeCompare(b, 'zh-CN')
+}
+
+function noteStamp(id: string): number {
+  const part = id.split('-')[1] ?? ''
+  const value = Number.parseInt(part, 36)
+  return Number.isFinite(value) ? value : 0
+}
+
+export function sortNotes(tasks: Task[]): Task[] {
+  return tasks.slice().sort((a, b) => {
+    if (a.due !== b.due) {
+      if (!a.due) return 1
+      if (!b.due) return -1
+      return a.due < b.due ? 1 : -1
+    }
+    return noteStamp(b.id) - noteStamp(a.id)
+  })
 }
 
 export function sortTasks(tasks: Task[], sort: SortState, groups: Group[], categories: CategoryItem[]): Task[] {

@@ -17,6 +17,7 @@ type TaskPageProps = {
   groups: Group[]
   categories: CategoryItem[]
   parentTitle: string
+  variant?: 'task' | 'note'
   autoFocusTitle: boolean
   expanded: boolean
   onToggleExpand: () => void
@@ -25,7 +26,7 @@ type TaskPageProps = {
   onDelete: () => void
 }
 
-export function TaskPage({ task, groups, categories, parentTitle, autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
+export function TaskPage({ task, groups, categories, parentTitle, variant = 'task', autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
   const [tagDraft, setTagDraft] = useState('')
   const bodyRef = useRef(task.body)
   const due = dueInfo(task.due, task.status)
@@ -51,7 +52,7 @@ export function TaskPage({ task, groups, categories, parentTitle, autoFocusTitle
         <button type="button" className="icon-btn" aria-pressed={expanded} aria-label={expanded ? '半屏' : '全屏'} onClick={onToggleExpand}>
           {expanded ? <CollapseIcon /> : <ExpandIcon />}
         </button>
-        <button type="button" className="icon-btn" aria-label="导出 Markdown" onClick={() => downloadMarkdown(task.title, bodyRef.current)}>
+        <button type="button" className="icon-btn" aria-label="导出 Markdown" onClick={() => downloadMarkdown(task.title, bodyRef.current, variant === 'note' ? '感想' : '任务')}>
           <DownloadIcon />
         </button>
         <button type="button" className="icon-btn danger page-delete" aria-label="删除" onClick={onDelete}>
@@ -71,6 +72,12 @@ export function TaskPage({ task, groups, categories, parentTitle, autoFocusTitle
             autoComplete="off"
             onChange={(event) => onChange({ title: event.target.value })}
           />
+          {variant === 'note' ? (
+            <label className="note-when">
+              <span className="sr-only">日期</span>
+              <input type="date" value={task.due} onChange={(event) => onChange({ due: event.target.value })} />
+            </label>
+          ) : (
           <div className="page-props">
             <label className="field">
               <span>状态</span>
@@ -136,9 +143,11 @@ export function TaskPage({ task, groups, categories, parentTitle, autoFocusTitle
               </div>
             </div>
           </div>
+          )}
           <PageEditor
             key={task.id}
             initial={task.body}
+            placeholder={variant === 'note' ? '想到什么就写。输入 / 插入标题、列表或表格' : undefined}
             onMarkdown={(body) => {
               bodyRef.current = body
               onChange({ body })
@@ -150,8 +159,8 @@ export function TaskPage({ task, groups, categories, parentTitle, autoFocusTitle
   )
 }
 
-function downloadMarkdown(title: string, body: string) {
-  const name = title.trim().replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim() || '任务'
+function downloadMarkdown(title: string, body: string, fallback: string) {
+  const name = title.trim().replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim() || fallback
   const heading = title.trim()
   const text = heading ? `# ${heading}\n\n${body.trim()}\n` : `${body.trim()}\n`
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }))

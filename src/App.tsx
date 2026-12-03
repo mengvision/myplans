@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BoardView } from './components/BoardView'
 import { CategoryChoices } from './components/CategoryChoices'
+import { NoteList } from './components/NoteList'
 import { TableView } from './components/TableView'
 import { TaskPage } from './components/TaskPage'
 import {
@@ -12,8 +13,12 @@ import {
   filterTasks,
   groupName,
   insertTask,
+  isNote,
+  noteCategory,
   placeTask,
+  sortNotes,
   sortTasks,
+  todayISO,
   uid,
   type Category,
   type CategoryItem,
@@ -28,6 +33,11 @@ import { BoardIcon, PlusIcon, SearchIcon, TableIcon } from './icons'
 
 type Toast = { message: string; undo?: () => void }
 type ViewMode = 'board' | 'table'
+type Surface = 'plans' | 'notes'
+
+function readSurface(): Surface {
+  return window.location.hash === '#notes' ? 'notes' : 'plans'
+}
 
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([])
@@ -38,6 +48,7 @@ export default function App() {
   const [bootAttempt, setBootAttempt] = useState(0)
   const hydrated = useRef(false)
   const [view, setView] = useState<ViewMode>('board')
+  const [surface, setSurface] = useState<Surface>(readSurface)
   const [sort, setSort] = useState<SortState>({ key: null, dir: 'asc' })
   const [query, setQuery] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<Category | 'all'>('all')
@@ -92,8 +103,9 @@ export default function App() {
 
   useEffect(() => {
     const current = openTaskRecord ? displayTitle(openTaskRecord) : ''
-    document.title = current ? `${current} · 项目计划` : '项目计划'
-  }, [openTaskRecord])
+    const home = surface === 'notes' ? '感想' : '项目计划'
+    document.title = current ? `${current} · ${home}` : home === '感想' ? '感想 · 项目计划' : '项目计划'
+  }, [openTaskRecord, surface])
 
   useEffect(() => {
     if (!toast) return
@@ -116,6 +128,17 @@ export default function App() {
     setExpanded(false)
     setOpenId(null)
   }, [dropUntouchedDraft])
+
+  useEffect(() => {
+    function onHash() {
+      const hash = window.location.hash
+      if (hash !== '#notes' && hash !== '#plans') return
+      setSurface(hash === '#notes' ? 'notes' : 'plans')
+      closeDrawer()
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [closeDrawer])
 
   const openTask = useCallback(
     (id: string) => {
@@ -141,6 +164,25 @@ export default function App() {
       setOpenId(task.id)
     },
     [categories, categoryFilter, dropUntouchedDraft, groups],
+  )
+
+  const addNote = useCallback(() => {
+    dropUntouchedDraft()
+    const task = createTask({ category: noteCategory, status: groups[0]?.id ?? 'plan', due: todayISO() })
+    draftSnapshot.current = task
+    setTasks((current) => insertTask(current, task))
+    setCreatingId(task.id)
+    setExpanded(true)
+    setOpenId(task.id)
+  }, [dropUntouchedDraft, groups])
+
+  const openNote = useCallback(
+    (id: string) => {
+      if (draftSnapshot.current?.id !== id) dropUntouchedDraft()
+      setExpanded(true)
+      setOpenId(id)
+    },
+    [dropUntouchedDraft],
   )
 
   const patchTask = useCallback((id: string, patch: Partial<Task>) => {
@@ -232,7 +274,8 @@ export default function App() {
       const target = event.target
       if (target instanceof HTMLElement && target.closest('input, textarea, select')) return
       event.preventDefault()
-      addTask()
+      if (surface === 'notes') addNote()
+      else addTask()
     }
     function blockSave(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
@@ -245,11 +288,13 @@ export default function App() {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keydown', blockSave, true)
     }
-  }, [addTask, closeDrawer, expanded, openId])
+  }, [addNote, addTask, closeDrawer, expanded, openId, surface])
 
+  const planTasks = useMemo(() => tasks.filter((task) => !isNote(task)), [tasks])
+  const notes = useMemo(() => sortNotes(tasks.filter(isNote)), [tasks])
   const filtered = useMemo(
-    () => filterTasks(tasks, query, categoryFilter, groups, categories),
-    [categories, categoryFilter, groups, query, tasks],
+    () => filterTasks(planTasks, query, categoryFilter, groups, categories),
+    [categories, categoryFilter, groups, planTasks, query],
   )
   const sorted = useMemo(() => sortTasks(filtered, sort, groups, categories), [categories, filtered, groups, sort])
   const filtersActive = query.trim() !== '' || categoryFilter !== 'all'
@@ -330,11 +375,24 @@ export default function App() {
                   <StarryNight />
                   <h1>
                     <span className="night-emoji" aria-hidden="true">
-                      📝
+                      {surface === 'notes' ? '🎙' : '📝'}
                     </span>
-                    项目计划
+                    {surface === 'notes' ? '感想' : '项目计划'}
+                    <a className="night-link" href={surface === 'notes' ? '#plans' : '#notes'}>
+                      {surface === 'notes' ? '项目计划' : '感想'}
+                    </a>
                   </h1>
                 </div>
+                {surface === 'notes' ? (
+                <div className="toolbar note-bar">
+                  <p className="lede">随手记一条，像说给自己听。</p>
+                  <button type="button" className="btn primary" aria-keyshortcuts="N" onClick={addNote}>
+                    <PlusIcon />
+                    记一条
+                    <kbd>N</kbd>
+                  </button>
+                </div>
+                ) : (
                 <div className="toolbar">
                   <CategoryChoices
                     label="分类"
@@ -391,9 +449,12 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+                )}
               </header>
               <div className="view">
-                {view === 'board' && !(filtered.length === 0 && filtersActive) ? (
+                {surface === 'notes' ? (
+                  <NoteList notes={notes} onOpen={openNote} onCreate={addNote} />
+                ) : view === 'board' && !(filtered.length === 0 && filtersActive) ? (
                   <BoardView
                     groups={groups}
                     tasks={filtered}
@@ -446,7 +507,8 @@ export default function App() {
               task={openTaskRecord}
               groups={groups}
               categories={categories}
-              parentTitle="项目计划"
+              parentTitle={isNote(openTaskRecord) ? '感想' : '项目计划'}
+              variant={isNote(openTaskRecord) ? 'note' : 'task'}
               autoFocusTitle={creatingId === openTaskRecord.id}
               expanded={expanded}
               onToggleExpand={() => setExpanded((current) => !current)}
