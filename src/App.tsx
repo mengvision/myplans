@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BoardView } from './components/BoardView'
 import { CategoryChoices } from './components/CategoryChoices'
+import { LogPage } from './components/LogPage'
 import { NoteList } from './components/NoteList'
 import { TableView } from './components/TableView'
 import { TaskPage } from './components/TaskPage'
@@ -13,7 +14,9 @@ import {
   filterTasks,
   groupName,
   insertTask,
+  isLog,
   isNote,
+  logCategory,
   noteCategory,
   placeTask,
   sortNotes,
@@ -33,10 +36,12 @@ import { BoardIcon, PlusIcon, SearchIcon, TableIcon } from './icons'
 
 type Toast = { message: string; undo?: () => void }
 type ViewMode = 'board' | 'table'
-type Surface = 'plans' | 'notes'
+type Surface = 'plans' | 'notes' | 'logs'
 
 function readSurface(): Surface {
-  return window.location.hash === '#notes' ? 'notes' : 'plans'
+  if (window.location.hash === '#notes') return 'notes'
+  if (window.location.hash === '#log') return 'logs'
+  return 'plans'
 }
 
 export default function App() {
@@ -103,8 +108,8 @@ export default function App() {
 
   useEffect(() => {
     const current = openTaskRecord ? displayTitle(openTaskRecord) : ''
-    const home = surface === 'notes' ? '感想' : '项目计划'
-    document.title = current ? `${current} · ${home}` : home === '感想' ? '感想 · 项目计划' : '项目计划'
+    const home = surface === 'notes' ? '感想' : surface === 'logs' ? 'Daily' : '项目计划'
+    document.title = current ? `${current} · ${home}` : home === '项目计划' ? '项目计划' : `${home} · 项目计划`
   }, [openTaskRecord, surface])
 
   useEffect(() => {
@@ -132,8 +137,8 @@ export default function App() {
   useEffect(() => {
     function onHash() {
       const hash = window.location.hash
-      if (hash !== '#notes' && hash !== '#plans') return
-      setSurface(hash === '#notes' ? 'notes' : 'plans')
+      if (hash !== '#notes' && hash !== '#plans' && hash !== '#log') return
+      setSurface(readSurface())
       closeDrawer()
     }
     window.addEventListener('hashchange', onHash)
@@ -274,6 +279,7 @@ export default function App() {
       const target = event.target
       if (target instanceof HTMLElement && target.closest('input, textarea, select')) return
       event.preventDefault()
+      if (surface === 'logs') return
       if (surface === 'notes') addNote()
       else addTask()
     }
@@ -290,8 +296,29 @@ export default function App() {
     }
   }, [addNote, addTask, closeDrawer, expanded, openId, surface])
 
-  const planTasks = useMemo(() => tasks.filter((task) => !isNote(task)), [tasks])
+  const planTasks = useMemo(() => tasks.filter((task) => !isNote(task) && !isLog(task)), [tasks])
   const notes = useMemo(() => sortNotes(tasks.filter(isNote)), [tasks])
+  const log = tasks.find(isLog) ?? null
+
+  useEffect(() => {
+    if (!ready || surface !== 'logs') return
+    setTasks((current) => {
+      if (current.some(isLog)) return current
+      return [
+        ...current,
+        {
+          ...createTask({
+            category: logCategory,
+            title: 'Daily',
+            status: groups[0]?.id ?? 'plan',
+            due: '',
+            body: `# ${todayISO()}\n\n`,
+          }),
+          id: 'log',
+        },
+      ]
+    })
+  }, [groups, ready, surface])
   const filtered = useMemo(
     () => filterTasks(planTasks, query, categoryFilter, groups, categories),
     [categories, categoryFilter, groups, planTasks, query],
@@ -375,12 +402,26 @@ export default function App() {
                   <StarryNight />
                   <h1>
                     <span className="night-emoji" aria-hidden="true">
-                      {surface === 'notes' ? '🎙' : '📝'}
+                      {surface === 'notes' ? '🎙' : surface === 'logs' ? '📒' : '📝'}
                     </span>
-                    {surface === 'notes' ? '感想' : '项目计划'}
-                    <a className="night-link" href={surface === 'notes' ? '#plans' : '#notes'}>
-                      {surface === 'notes' ? '项目计划' : '感想'}
-                    </a>
+                    {surface === 'notes' ? '感想' : surface === 'logs' ? 'Daily' : '项目计划'}
+                    <nav className="night-nav" aria-label="页面">
+                      {surface !== 'plans' && (
+                        <a className="night-link" href="#plans">
+                          项目计划
+                        </a>
+                      )}
+                      {surface !== 'notes' && (
+                        <a className="night-link" href="#notes">
+                          感想
+                        </a>
+                      )}
+                      {surface !== 'logs' && (
+                        <a className="night-link" href="#log">
+                          Daily
+                        </a>
+                      )}
+                    </nav>
                   </h1>
                 </div>
                 {surface === 'notes' ? (
@@ -392,7 +433,7 @@ export default function App() {
                     <kbd>N</kbd>
                   </button>
                 </div>
-                ) : (
+                ) : surface === 'plans' ? (
                 <div className="toolbar">
                   <CategoryChoices
                     label="分类"
@@ -449,11 +490,13 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-                )}
+                ) : null}
               </header>
               <div className="view">
                 {surface === 'notes' ? (
                   <NoteList notes={notes} onOpen={openNote} onCreate={addNote} />
+                ) : surface === 'logs' ? (
+                  log ? <LogPage body={log.body} onChange={(body) => patchTask(log.id, { body })} /> : null
                 ) : view === 'board' && !(filtered.length === 0 && filtersActive) ? (
                   <BoardView
                     groups={groups}

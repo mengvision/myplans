@@ -238,8 +238,15 @@ button, label, .card { touch-action: manipulation; }
   text-shadow: 0 2px 14px rgba(6, 16, 36, 0.5);
 }
 
-.night-link {
+.night-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-left: 8px;
+}
+
+.night-link {
+  margin-left: 0;
   padding: 4px 12px;
   border: 1px solid rgba(246, 241, 228, 0.45);
   border-radius: 999px;
@@ -1255,6 +1262,57 @@ textarea {
   padding: 0;
 }
 
+.page .md-mark {
+  color: #8d877c;
+  font-weight: 500;
+  font-size: 0.85em;
+  user-select: none;
+  pointer-events: none;
+}
+
+.page .md-mark.fence {
+  display: block;
+  margin: 0.35em 0;
+  font-family: Consolas, "Cascadia Code", "Sarasa Mono SC", monospace;
+  font-size: 0.92rem;
+  font-weight: 400;
+}
+
+.page .milkdown-list-item-block.md-active-item > .list-item > .label-wrapper {
+  display: none;
+}
+
+.typora-shell.is-source .milkdown { display: none; }
+
+.typora-source {
+  width: 100%;
+  min-height: 60vh;
+  border: 0;
+  resize: vertical;
+  background: transparent;
+  padding: 12px 0 48px;
+  line-height: 1.7;
+}
+
+.source-toggle {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 6;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.source-toggle:hover,
+.source-toggle.on { background: #efece3; color: var(--ink); }
+
 .page.peek .page-inner,
 .page.full .page-inner { max-width: none; }
 
@@ -1340,6 +1398,265 @@ textarea {
   font-size: 14px;
   font-weight: 700;
 }
+
+.log-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.log-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 12px 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: #f7f5ef;
+}
+
+.log-crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+}
+
+.log-crumb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 34%;
+  min-width: 0;
+}
+
+.log-crumb-sep {
+  flex: none;
+  padding: 0 4px;
+  color: var(--muted);
+}
+
+.log-crumb > button,
+.log-today {
+  max-width: 100%;
+  min-height: 28px;
+  overflow: hidden;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.log-crumb > button:hover,
+.log-crumb > button[aria-expanded='true'],
+.log-today:hover { background: #efece3; }
+
+.log-crumb-menu {
+  position: absolute;
+  z-index: 8;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 12rem;
+  max-height: 16rem;
+  margin: 0;
+  padding: 6px;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(28, 27, 23, 0.14);
+}
+
+.log-crumb-menu button {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.log-crumb-menu button:hover { background: #f4f1ea; }
+
+.log-crumb-menu button[aria-current='true'] {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.log-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.log-find {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.log-find.invalid { border-color: #9a4034; }
+
+.log-find input {
+  width: 11rem;
+  min-height: 28px;
+  border: 0;
+  background: transparent;
+  padding: 0 8px;
+}
+
+.log-find button,
+.log-mode {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.log-find button:hover,
+.log-mode:hover { background: #efece3; }
+
+.log-find button[aria-pressed='true'] {
+  background: #efece3;
+  font-weight: 700;
+}
+
+.log-find button:disabled { color: #b0aaa0; cursor: default; }
+
+.log-find-count {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.log-dot {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.log-mode[aria-pressed='true'] .log-dot { background: var(--ink); }
+
+.log-code {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  font-family: Consolas, "Cascadia Code", "Sarasa Mono SC", monospace;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.log-gutter {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px 10px 48px 16px;
+  background: #f3f1ea;
+  color: #8a8478;
+  text-align: right;
+  user-select: none;
+}
+
+.log-no { display: block; }
+
+.log-no.current { color: var(--ink); font-weight: 700; }
+
+.log-editor {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.log-highlight,
+.log-input {
+  margin: 0;
+  padding: 12px 16px 48px;
+  line-height: 22px;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.log-highlight {
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--ink);
+}
+
+.log-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  resize: none;
+  overflow: auto;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--ink);
+}
+
+.log-input::selection {
+  background: rgba(31, 92, 69, 0.25);
+  color: transparent;
+}
+
+.log-mark {
+  background: #f6e3a1;
+  color: var(--ink);
+}
+
+.log-mark.current { background: #e7c04a; }
+
+.log-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 32px 64px;
+}
+
+.log-preview-inner { max-width: 46rem; margin: 0 auto; }
+
+.log-preview .task {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0.25em 0;
+}
+
+.log-preview .task input { margin-top: 0.35em; }
 
 .page-title {
   width: 100%;

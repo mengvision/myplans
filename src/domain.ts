@@ -71,9 +71,32 @@ export const defaultCategories: CategoryItem[] = [
 export const suggestedTags = ['设计', '研发', '文案', '数据', '合规', '研究', '购买', '发布']
 
 export const noteCategory = 'note'
+export const logCategory = 'log'
 
 export function isNote(task: { category: string }): boolean {
   return task.category === noteCategory
+}
+
+export function isLog(task: { category: string }): boolean {
+  return task.category === logCategory
+}
+
+export type MarkdownHeading = { level: number; text: string; line: number }
+
+export function markdownHeadings(markdown: string): MarkdownHeading[] {
+  const headings: MarkdownHeading[] = []
+  let fence = false
+  markdown.split('\n').forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence
+      return
+    }
+    if (fence) return
+    const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
+    if (!match) return
+    headings.push({ level: match[1].length, text: match[2].trim(), line: index })
+  })
+  return headings
 }
 
 export function isStatus(value: unknown): value is Status {

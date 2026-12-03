@@ -1,8 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Crepe } from '@milkdown/crepe'
+import { replaceAll } from '@milkdown/kit/utils'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/classic.css'
+import { typoraMarks } from './typoraMarks'
 
 type PageEditorProps = {
   initial: string
@@ -21,9 +24,21 @@ export function PageEditor({ initial, placeholder, onMarkdown }: PageEditorProps
 function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
   const initialRef = useRef(initial)
   const notify = useRef(onMarkdown)
+  const crepeRef = useRef<Crepe | null>(null)
+  const sourceRef = useRef<HTMLTextAreaElement>(null)
+  const [source, setSource] = useState(false)
+  const [sourceText, setSourceText] = useState(initial)
+  const [host, setHost] = useState<HTMLElement | null>(null)
+
   useEffect(() => {
     notify.current = onMarkdown
   }, [onMarkdown])
+
+  function rememberHost(node: HTMLDivElement | null) {
+    const page = node?.closest('article.page')
+    if (!(page instanceof HTMLElement)) return
+    setHost((current) => (current === page ? current : page))
+  }
 
   useEditor((root) => {
     const crepe = new Crepe({
@@ -35,6 +50,8 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
         },
       },
     })
+    crepe.editor.use(typoraMarks)
+    crepeRef.current = crepe
     crepe.on((api) => {
       api.markdownUpdated((_ctx, markdown, prev) => {
         if (markdown === prev) return
@@ -44,5 +61,63 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
     return crepe
   }, [])
 
-  return <Milkdown />
+  useEffect(() => {
+    if (source) sourceRef.current?.focus()
+  }, [source])
+
+  function showSource() {
+    const crepe = crepeRef.current
+    if (!crepe) return
+    try {
+      setSourceText(crepe.getMarkdown())
+      setSource(true)
+    } catch {
+      return
+    }
+  }
+
+  function showPreview() {
+    const crepe = crepeRef.current
+    if (!crepe) return
+    const text = sourceRef.current?.value ?? sourceText
+    try {
+      crepe.editor.action(replaceAll(text))
+    } catch {
+      return
+    }
+    setSource(false)
+  }
+
+  const toggle = (
+    <button
+      type="button"
+      className={source ? 'source-toggle on' : 'source-toggle'}
+      aria-pressed={source}
+      aria-label={source ? '回到预览' : '源码'}
+      title={source ? '回到预览' : '源码'}
+      onClick={source ? showPreview : showSource}
+    >
+      源码
+    </button>
+  )
+
+  return (
+    <div ref={rememberHost} className={source ? 'typora-shell is-source' : 'typora-shell'}>
+      <Milkdown />
+      {source && (
+        <textarea
+          ref={sourceRef}
+          className="typora-source"
+          aria-label="Markdown 源码"
+          spellCheck={false}
+          value={sourceText}
+          onChange={(event) => {
+            setSourceText(event.target.value)
+            notify.current(event.target.value)
+          }}
+        />
+      )}
+      {host ? createPortal(toggle, host) : toggle}
+    </div>
+  )
 }
