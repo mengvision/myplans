@@ -84,14 +84,18 @@ export function isLog(task: { category: string }): boolean {
 export type MarkdownHeading = { level: number; text: string; line: number }
 
 export function markdownHeadings(markdown: string): MarkdownHeading[] {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const fenceAt: number[] = []
+  lines.forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line)) fenceAt.push(index)
+  })
+  const inside = new Set<number>()
+  for (let pair = 0; pair + 1 < fenceAt.length; pair += 2) {
+    for (let index = fenceAt[pair] + 1; index < fenceAt[pair + 1]; index += 1) inside.add(index)
+  }
   const headings: MarkdownHeading[] = []
-  let fence = false
-  markdown.split('\n').forEach((line, index) => {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fence = !fence
-      return
-    }
-    if (fence) return
+  lines.forEach((line, index) => {
+    if (inside.has(index)) return
     const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
     if (!match) return
     headings.push({ level: match[1].length, text: match[2].trim(), line: index })

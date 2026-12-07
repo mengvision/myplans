@@ -147,7 +147,7 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
           <PageEditor
             key={task.id}
             initial={task.body}
-            placeholder={variant === 'note' ? '想到什么就写。输入 / 插入标题、列表或表格' : undefined}
+            placeholder={variant === 'note' ? '想到什么就写。输入 / 补上 Markdown 符号' : undefined}
             onMarkdown={(body) => {
               bodyRef.current = body
               onChange({ body })

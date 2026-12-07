@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { markdownHeadings, type MarkdownHeading } from '../domain'
 
 type LogPageProps = {
@@ -17,18 +17,18 @@ export function LogPage({ body, onChange }: LogPageProps) {
   const frameRef = useRef<HTMLDivElement>(null)
   const imeRef = useRef<HTMLTextAreaElement>(null)
   const caretRef = useRef<HTMLDivElement>(null)
-  const previewRef = useRef<HTMLElement>(null)
   const findRef = useRef<HTMLInputElement>(null)
   const crumbsRef = useRef<HTMLElement>(null)
-  const revealSearch = useRef(false)
   const goal = useRef(0)
+  const previewJumpSeq = useRef(0)
   const composing = useRef(false)
   const [imeOpen, setImeOpen] = useState(false)
   const undoStack = useRef<Snap[]>([])
   const redoStack = useRef<Snap[]>([])
   const [saved] = useState(readPlace)
   const openedAtEnd = useRef(saved == null)
-  const lines = useMemo(() => body.split('\n'), [body])
+  const sourceText = useMemo(() => body.replace(/\r\n?/g, '\n'), [body])
+  const lines = useMemo(() => sourceText.split('\n'), [sourceText])
   const endLine = Math.max(0, lines.length - 1)
   const place = useRef<Place>(
     saved ?? { mode: 'source', line: endLine, source: endLine * LINE, sourceLeft: 0, preview: 0 },
@@ -38,6 +38,8 @@ export function LogPage({ body, onChange }: LogPageProps) {
   const [anchor, setAnchor] = useState<Point | null>(null)
   const [focused, setFocused] = useState(false)
   const [preview, setPreview] = useState(saved?.mode === 'preview')
+  const [previewStart, setPreviewStart] = useState(() => saved?.preview ?? 0)
+  const [previewJump, setPreviewJump] = useState<{ id: number; line: number } | null>(null)
   const [openLine, setOpenLine] = useState<number | null>(null)
   const [query, setQuery] = useState('')
   const [regex, setRegex] = useState(false)
@@ -50,13 +52,13 @@ export function LogPage({ body, onChange }: LogPageProps) {
   })
   const [scrollLeft, setScrollLeft] = useState(() => saved?.sourceLeft ?? 0)
   const [viewHeight, setViewHeight] = useState(640)
-  const headings = markdownHeadings(body)
+  const headings = markdownHeadings(sourceText)
   const path = headingPath(headings, cursor.line)
-  const found = useMemo(() => collectMatches(body, query, regex, sensitive), [body, query, regex, sensitive])
-  const offsets = useMemo(() => lineOffsets(body), [body])
+  const found = useMemo(() => collectMatches(sourceText, query, regex, sensitive), [sourceText, query, regex, sensitive])
+  const offsets = useMemo(() => lineOffsets(sourceText), [sourceText])
   const headingRow = useMemo(() => headingRows(lines), [lines])
   const gutter = Math.max(3, String(lines.length).length) * 10 + 20
-  const sheetWidth = gutter + lines.reduce((max, line) => Math.max(max, line.length), 0) * 16 + 48
+  const sheetWidth = gutter + Math.min(lines.reduce((max, line) => Math.max(max, line.length), 0), 2000) * 16 + 48
   const start = Math.max(0, Math.min(lines.length - 1, Math.floor(scrollTop / LINE) - OVERSCAN))
   const end = Math.min(lines.length, Math.ceil((scrollTop + viewHeight) / LINE) + OVERSCAN)
   const selection = useMemo(() => selectionSpan(anchor, cursor), [anchor, cursor])
@@ -89,7 +91,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
       place.current.source = frame.scrollTop
       openedAtEnd.current = false
     }
-    imeRef.current?.focus()
+    imeRef.current?.focus({ preventScroll: true })
   }, [preview])
 
   useLayoutEffect(() => {
@@ -116,13 +118,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
     const y = cursor.line * LINE
     if (caretRef.current) caretRef.current.style.transform = `translate(${gutter + x}px, ${y}px)`
     if (imeRef.current && !composing.current) imeRef.current.style.transform = `translate(${gutter + x}px, ${y}px)`
-  }, [cursor, preview, body, gutter, focused, scrollTop])
-
-  useEffect(() => {
-    if (!preview || !revealSearch.current) return
-    revealSearch.current = false
-    document.querySelector('.log-preview [data-find-current]')?.scrollIntoView({ block: 'center' })
-  }, [active, preview, query])
+  }, [cursor, preview, body, gutter, focused, start])
 
   useEffect(() => {
     if (openLine == null) return
@@ -265,10 +261,12 @@ export function LogPage({ body, onChange }: LogPageProps) {
   function onFrameScroll() {
     const frame = frameRef.current
     if (!frame) return
-    setScrollTop(frame.scrollTop)
-    setScrollLeft(frame.scrollLeft)
-    place.current.source = frame.scrollTop
-    place.current.sourceLeft = frame.scrollLeft
+    const nextTop = frame.scrollTop
+    const nextLeft = frame.scrollLeft
+    setScrollTop((prev) => (Math.floor(prev / LINE) === Math.floor(nextTop / LINE) ? prev : nextTop))
+    setScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft))
+    place.current.source = nextTop
+    place.current.sourceLeft = nextLeft
     place.current.mode = 'source'
     rememberSoon()
   }
@@ -279,16 +277,16 @@ export function LogPage({ body, onChange }: LogPageProps) {
     setAnchor(null)
     setCursor({ line: next, column: 0 })
     goal.current = 0
-    if (preview) document.getElementById(`log-line-${next}`)?.scrollIntoView({ block: 'center' })
+    if (preview) queuePreviewJump(next)
     else {
       reveal(next)
-      imeRef.current?.focus()
+      imeRef.current?.focus({ preventScroll: true })
     }
   }
 
   function addToday() {
     const heading = todayStamp()
-    const base = body.replace(/\s+$/, '')
+    const base = sourceText.replace(/\s+$/, '')
     const next = base ? `${base}\n${heading}\n` : `${heading}\n`
     const line = next.split('\n').length - 2
     undoStack.current.push({ body, cursor })
@@ -300,9 +298,14 @@ export function LogPage({ body, onChange }: LogPageProps) {
     requestAnimationFrame(() => reveal(line))
   }
 
+  function queuePreviewJump(line: number) {
+    previewJumpSeq.current += 1
+    setPreviewJump({ id: previewJumpSeq.current, line })
+  }
+
   function showFound(match: Match) {
     if (preview) {
-      revealSearch.current = true
+      queuePreviewJump(match.line)
       return
     }
     const origin = offsets[match.line] ?? 0
@@ -313,7 +316,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
   }
 
   function armSearch(nextQuery: string, nextRegex: boolean, nextSensitive: boolean) {
-    const next = collectMatches(body, nextQuery, nextRegex, nextSensitive)
+    const next = collectMatches(sourceText, nextQuery, nextRegex, nextSensitive)
     setQuery(nextQuery)
     setRegex(nextRegex)
     setSensitive(nextSensitive)
@@ -412,7 +415,12 @@ export function LogPage({ body, onChange }: LogPageProps) {
             aria-label={preview ? '源码' : '渲染'}
             title={preview ? '源码' : '渲染'}
             onClick={() => {
-              if (query) revealSearch.current = true
+              if (!preview) {
+                setPreviewStart(place.current.preview)
+                const match = query ? found.matches[active] : undefined
+                if (match) queuePreviewJump(match.line)
+                else setPreviewJump(null)
+              }
               setPreview((value) => !value)
             }}
           >
@@ -421,9 +429,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
         </div>
       </div>
       {preview ? (
-        <LogPreview source={body} matches={found.matches} active={active} scrollerRef={previewRef} onScroll={() => {
-          const node = previewRef.current
-          if (!node) return
+        <LogPreview source={sourceText} matches={found.matches} active={active} initialScroll={previewStart} jump={previewJump} onScroll={(node) => {
           place.current.preview = node.scrollTop
           place.current.mode = 'preview'
           rememberSoon()
@@ -443,7 +449,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
             else setAnchor(point)
             setCursor(point)
             goal.current = point.column
-            imeRef.current?.focus()
+            imeRef.current?.focus({ preventScroll: true })
             const move = (ev: MouseEvent) => {
               const next = pointFromEvent(ev)
               setCursor(next)
@@ -631,12 +637,15 @@ function writePlace(place: Place) {
 }
 
 function headingRows(lines: string[]): boolean[] {
-  let fence = false
-  return lines.map((line) => {
-    const heading = !fence && /^#{1,6}(\s+.*)?$/.test(line)
-    if (/^\s*(```|~~~)/.test(line)) fence = !fence
-    return heading
+  const fenceAt: number[] = []
+  lines.forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line)) fenceAt.push(index)
   })
+  const inside = Array.from({ length: lines.length }, () => false)
+  for (let pair = 0; pair + 1 < fenceAt.length; pair += 2) {
+    for (let index = fenceAt[pair]; index <= fenceAt[pair + 1]; index += 1) inside[index] = true
+  }
+  return lines.map((line, index) => !inside[index] && /^#{1,6}\s+\S/.test(line))
 }
 
 function samePoint(a: Point, b: Point): boolean {
@@ -864,66 +873,176 @@ function LogPreview({
   source,
   matches,
   active,
-  scrollerRef,
+  initialScroll,
+  jump,
   onScroll,
 }: {
   source: string
   matches: Match[]
   active: number
-  scrollerRef: Ref<HTMLElement>
-  onScroll: () => void
+  initialScroll: number
+  jump: { id: number; line: number } | null
+  onScroll: (node: HTMLElement) => void
 }) {
-  const blocks = parseBlocks(source)
+  const blocks = useMemo(() => parseBlocks(source), [source])
+  const [measured, setMeasured] = useState<Record<number, number>>({})
+  const tops = useMemo(() => {
+    const list = [0]
+    for (let index = 0; index < blocks.length; index += 1) {
+      const block = blocks[index]
+      list.push(list[index] + (measured[index] ?? (block ? blockHeight(block) : 32)))
+    }
+    return list
+  }, [blocks, measured])
+  const localRef = useRef<HTMLElement | null>(null)
+  const scrollRaf = useRef(0)
+  const pendingScroll = useRef(0)
+  const [scroll, setScroll] = useState(initialScroll)
+  const [view, setView] = useState(800)
+  const total = tops[tops.length - 1] ?? 0
+  let from = 0
+  let hi = blocks.length
+  while (from < hi) {
+    const mid = Math.floor((from + hi) / 2)
+    if ((tops[mid + 1] ?? 0) <= scroll) from = mid + 1
+    else hi = mid
+  }
+  from = Math.max(0, from - 2)
+  let to = from
+  while (to < blocks.length && (tops[to] ?? 0) < scroll + view + 480) to += 1
+
+  const [measuredSource, setMeasuredSource] = useState(source)
+  const [jumpPin, setJumpPin] = useState<{ id: number; top: number } | null>(null)
+  if (measuredSource !== source) {
+    setMeasuredSource(source)
+    setMeasured({})
+  }
+  if (jump && jumpPin?.id !== jump.id) {
+    let index = 0
+    for (let cursor = 0; cursor < blocks.length; cursor += 1) {
+      const block = blocks[cursor]
+      if (block && block.line <= jump.line) index = cursor
+      else break
+    }
+    setJumpPin({ id: jump.id, top: Math.max(0, (tops[index] ?? 0) - 240) })
+  }
+
+  useLayoutEffect(() => {
+    const node = localRef.current
+    if (!node || jump) return
+    node.scrollTop = initialScroll
+    setScroll(node.scrollTop)
+  }, [initialScroll, jump])
+
+  useLayoutEffect(() => {
+    const node = localRef.current
+    if (!node || !jumpPin) return
+    node.scrollTop = jumpPin.top
+    setScroll(node.scrollTop)
+  }, [jumpPin])
+
+  useLayoutEffect(() => {
+    const root = localRef.current
+    if (!root) return
+    const nodes = root.querySelectorAll<HTMLElement>('.log-preview-block')
+    setMeasured((prev) => {
+      let changed = false
+      const next: Record<number, number> = { ...prev }
+      nodes.forEach((el) => {
+        const index = Number(el.dataset.index)
+        const height = el.offsetHeight
+        if (!Number.isFinite(index) || height < 1 || Math.abs((next[index] ?? 0) - height) < 2) return
+        next[index] = height
+        changed = true
+      })
+      return changed ? next : prev
+    })
+  }, [scroll, view, source, matches, active])
+
+  useEffect(() => {
+    const node = localRef.current
+    if (!node) return
+    const observer = new ResizeObserver(() => setView(node.clientHeight || 800))
+    observer.observe(node)
+    setView(node.clientHeight || 800)
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(scrollRaf.current)
+    }
+  }, [])
+
   return (
-    <article ref={scrollerRef} className="log-preview markdown" onScroll={onScroll}>
-      <div className="log-preview-inner">
-        {blocks.map((block) => {
-          const id = `log-line-${block.line}`
-          if (block.kind === 'heading') {
-            const Tag = `h${block.level}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
-            return (
-              <Tag key={id} id={id}>
-                {renderInline(block.text, block.start, matches, active)}
-              </Tag>
-            )
-          }
-          if (block.kind === 'code') {
-            return (
-              <pre key={id} id={id}>
-                <code>{markPlain(block.text, block.start, matches, active)}</code>
-              </pre>
-            )
-          }
-          if (block.kind === 'quote') {
-            return (
-              <blockquote key={id} id={id}>
-                {joinParts(block.parts, matches, active)}
-              </blockquote>
-            )
-          }
-          if (block.kind === 'hr') return <hr key={id} id={id} />
-          if (block.kind === 'list') {
-            const Tag = block.ordered ? 'ol' : 'ul'
-            return (
-              <Tag key={id}>
-                {block.items.map((item) => (
-                  <li key={item.line} id={`log-line-${item.line}`} className={item.checked == null ? undefined : 'task'}>
-                    {item.checked == null ? null : <input type="checkbox" disabled checked={item.checked} aria-label="完成" />}
-                    {renderInline(item.text, item.start, matches, active)}
-                  </li>
-                ))}
-              </Tag>
-            )
-          }
-          return (
-            <p key={id} id={id}>
-              {joinParts(block.parts, matches, active)}
-            </p>
-          )
-        })}
+    <article
+      ref={localRef}
+      className="log-preview markdown"
+      onScroll={(event) => {
+        pendingScroll.current = event.currentTarget.scrollTop
+        onScroll(event.currentTarget)
+        if (scrollRaf.current) return
+        scrollRaf.current = requestAnimationFrame(() => {
+          scrollRaf.current = 0
+          setScroll(pendingScroll.current)
+        })
+      }}
+    >
+      <div className="log-preview-inner" style={{ height: Math.max(total, 1) }}>
+        {blocks.slice(from, to).map((block, slot) => (
+          <div
+            key={`${block.kind}-${block.line}-${from + slot}`}
+            className="log-preview-block"
+            data-index={from + slot}
+            style={{ top: tops[from + slot] ?? 0 }}
+          >
+            <PreviewBlock block={block} matches={matches} active={active} />
+          </div>
+        ))}
       </div>
     </article>
   )
+}
+
+function blockHeight(block: Block): number {
+  if (block.kind === 'heading') return 72
+  if (block.kind === 'hr') return 40
+  if (block.kind === 'code') return 32 + block.text.split('\n').length * 22
+  if (block.kind === 'quote') return 16 + block.parts.reduce((sum, part) => sum + wrappedLines(part.text) * 28, 8)
+  if (block.kind === 'list') return 8 + block.items.reduce((sum, item) => sum + wrappedLines(item.text) * 32, 0)
+  return 12 + block.parts.reduce((sum, part) => sum + wrappedLines(part.text) * 28, 8)
+}
+
+function wrappedLines(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 40))
+}
+
+function PreviewBlock({ block, matches, active }: { block: Block; matches: Match[]; active: number }) {
+  const id = `log-line-${block.line}`
+  if (block.kind === 'heading') {
+    const Tag = `h${block.level}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
+    return <Tag id={id}>{renderInline(block.text, block.start, matches, active)}</Tag>
+  }
+  if (block.kind === 'code') {
+    return (
+      <pre id={id}>
+        <code>{markPlain(block.text, block.start, matches, active)}</code>
+      </pre>
+    )
+  }
+  if (block.kind === 'quote') return <blockquote id={id}>{joinParts(block.parts, matches, active)}</blockquote>
+  if (block.kind === 'hr') return <hr id={id} />
+  if (block.kind === 'list') {
+    const Tag = block.ordered ? 'ol' : 'ul'
+    return (
+      <Tag>
+        {block.items.map((item) => (
+          <li key={item.line} id={`log-line-${item.line}`} className={item.checked == null ? undefined : 'task'}>
+            {item.checked == null ? null : <input type="checkbox" disabled checked={item.checked} aria-label="完成" />}
+            {renderInline(item.text, item.start, matches, active)}
+          </li>
+        ))}
+      </Tag>
+    )
+  }
+  return <p id={id}>{joinParts(block.parts, matches, active)}</p>
 }
 
 function joinParts(parts: Part[], matches: Match[], active: number): ReactNode {
@@ -949,16 +1068,18 @@ function parseBlocks(source: string): Block[] {
     const fence = /^(```|~~~)/.exec(line)
     if (fence) {
       const marker = fence[1]
-      const startLine = index
-      index += 1
-      const code: string[] = []
-      while (index < lines.length && !lines[index].startsWith(marker)) {
-        code.push(lines[index])
-        index += 1
+      let close = index + 1
+      while (close < lines.length && !lines[close].startsWith(marker)) close += 1
+      if (close < lines.length) {
+        const startLine = index
+        const code = lines.slice(index + 1, close)
+        const codeStart = startLine + 1 < offsets.length ? offsets[startLine + 1] : offsets[startLine] + line.length + 1
+        index = close + 1
+        blocks.push({ kind: 'code', text: code.join('\n'), line: startLine, start: codeStart })
+        continue
       }
-      const codeStart = startLine + 1 < offsets.length ? offsets[startLine + 1] : offsets[startLine] + line.length + 1
-      if (index < lines.length) index += 1
-      blocks.push({ kind: 'code', text: code.join('\n'), line: startLine, start: codeStart })
+      blocks.push({ kind: 'p', line: index, parts: [{ text: line, start: offsets[index] }] })
+      index += 1
       continue
     }
     const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
@@ -992,8 +1113,9 @@ function parseBlocks(source: string): Block[] {
     if (/^(\s*)([-*+]|\d+\.)\s+/.test(line)) {
       const ordered = /^\s*\d+\./.test(line)
       const items: { text: string; line: number; start: number; checked?: boolean }[] = []
+      const before = index
       while (index < lines.length && /^(\s*)([-*+]|\d+\.)\s+/.test(lines[index]) && /^\s*\d+\./.test(lines[index]) === ordered) {
-        const item = /^(\s*)([-*+]|\d+\.)\s+(?:\[([ xX])\]\s+)?(.*)$/.exec(lines[index])
+        const item = /^(\s*)([-*+]|\d+\.)\s+(?:\[([ xX])\]\s+)?([^\r]*)$/.exec(lines[index])
         if (!item) break
         const text = item[4]
         items.push({
@@ -1004,6 +1126,7 @@ function parseBlocks(source: string): Block[] {
         })
         index += 1
       }
+      if (index === before) index += 1
       if (items.length > 0) blocks.push({ kind: 'list', ordered, line: items[0].line, items })
       continue
     }
@@ -1020,6 +1143,10 @@ function parseBlocks(source: string): Block[] {
     ) {
       parts.push({ text: lines[index], start: offsets[index] })
       index += 1
+    }
+    if (parts.length === 0) {
+      index += 1
+      continue
     }
     blocks.push({ kind: 'p', line: startLine, parts })
   }

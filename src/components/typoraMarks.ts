@@ -9,7 +9,7 @@ const focusKey = new PluginKey<boolean>('typora-focus')
 type Line = {
   node: ProseNode
   pos: number
-  listItem: { node: ProseNode; pos: number } | null
+  listItem: { node: ProseNode; pos: number; parent: ProseNode | null } | null
   quote: boolean
 }
 
@@ -67,7 +67,7 @@ function decorate(state: EditorState): DecorationSet | null {
     const at = line.pos + 1
     if (line.quote) widgets.push(symbol(at, '> ', -30))
     if (line.listItem && line.listItem.pos + 1 === line.pos) {
-      widgets.push(symbol(at, listMarker(line.listItem.node), -20))
+      widgets.push(symbol(at, listMarker(line.listItem.node, line.listItem.parent), -20))
       widgets.push(Decoration.node(line.listItem.pos, line.listItem.pos + line.listItem.node.nodeSize, { class: 'md-active-item' }))
     }
     if (line.node.type.name === 'heading') {
@@ -103,20 +103,28 @@ function ancestors($pos: EditorState['selection']['$head'], skipDepth = $pos.dep
   let quote = false
   for (let depth = Math.min(skipDepth, $pos.depth); depth > 0; depth -= 1) {
     const node = $pos.node(depth)
-    if (!listItem && node.type.name === 'list_item') listItem = { node, pos: $pos.before(depth) }
+    if (!listItem && node.type.name === 'list_item') {
+      listItem = { node, pos: $pos.before(depth), parent: depth > 1 ? $pos.node(depth - 1) : null }
+    }
     if (node.type.name === 'blockquote') quote = true
   }
   return { listItem, quote }
 }
 
-function listMarker(item: ProseNode): string {
+function listMarker(item: ProseNode, parent: ProseNode | null): string {
   if (item.attrs.checked === true) return '- [x] '
   if (item.attrs.checked === false) return '- [ ] '
-  if (item.attrs.listType === 'ordered') {
-    const label = typeof item.attrs.label === 'string' && item.attrs.label ? item.attrs.label : '1.'
-    return label.endsWith(' ') ? label : `${label} `
+  const ordered = parent?.type.name === 'ordered_list' || item.attrs.listType === 'ordered'
+  if (!ordered) return '- '
+  if (typeof item.attrs.label === 'string' && item.attrs.label) {
+    return item.attrs.label.endsWith(' ') ? item.attrs.label : `${item.attrs.label} `
   }
-  return '- '
+  const start = typeof parent?.attrs.order === 'number' ? parent.attrs.order : 1
+  let index = start
+  parent?.forEach((child, _offset, childIndex) => {
+    if (child === item) index = start + childIndex
+  })
+  return `${index}. `
 }
 
 function addMarkSymbols(block: ProseNode, blockPos: number, widgets: Decoration[]) {

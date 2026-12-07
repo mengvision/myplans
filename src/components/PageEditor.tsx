@@ -5,6 +5,8 @@ import { replaceAll } from '@milkdown/kit/utils'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/classic.css'
+import { markdownSlash } from './markdownSlash'
+import { OutlineRail } from './OutlineRail'
 import { typoraMarks } from './typoraMarks'
 
 type PageEditorProps = {
@@ -44,9 +46,21 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
     const crepe = new Crepe({
       root,
       defaultValue: initialRef.current,
+      features: {
+        [Crepe.Feature.ListItem]: false,
+        [Crepe.Feature.ImageBlock]: false,
+        [Crepe.Feature.Table]: false,
+      },
       featureConfigs: {
         [Crepe.Feature.Placeholder]: {
-          text: placeholder ?? '输入 / 插入标题、列表或表格',
+          text: placeholder ?? '输入 / 补上 Markdown 符号',
+        },
+        [Crepe.Feature.BlockEdit]: {
+          textGroup: null,
+          listGroup: null,
+          advancedGroup: null,
+          blockHandle: { shouldShow: () => false },
+          buildMenu: markdownSlash,
         },
       },
     })
@@ -118,6 +132,7 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
         />
       )}
       {host ? createPortal(toggle, host) : toggle}
+      {host ? createPortal(<OutlineRail root={host} source={source} />, host) : null}
     </div>
   )
 }
