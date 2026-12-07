@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { markdownHeadings, todayISO, type MarkdownHeading } from '../domain'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { markdownHeadings, type MarkdownHeading } from '../domain'
 
 type LogPageProps = {
   body: string
@@ -7,55 +7,122 @@ type LogPageProps = {
 }
 
 type Match = { start: number; end: number; line: number }
+type Point = { line: number; column: number }
+type Snap = { body: string; cursor: Point }
+
+const LINE = 24
+const OVERSCAN = 12
 
 export function LogPage({ body, onChange }: LogPageProps) {
-  const inputRef = useRef<HTMLTextAreaElement>(null)
-  const gutterRef = useRef<HTMLDivElement>(null)
-  const highlightRef = useRef<HTMLPreElement>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
+  const imeRef = useRef<HTMLTextAreaElement>(null)
+  const caretRef = useRef<HTMLDivElement>(null)
+  const previewRef = useRef<HTMLElement>(null)
   const findRef = useRef<HTMLInputElement>(null)
   const crumbsRef = useRef<HTMLElement>(null)
-  const pendingLine = useRef<number | null>(null)
-  const caret = useRef<number | null>(null)
   const revealSearch = useRef(false)
-  const [cursorLine, setCursorLine] = useState(0)
-  const [preview, setPreview] = useState(false)
+  const goal = useRef(0)
+  const composing = useRef(false)
+  const [imeOpen, setImeOpen] = useState(false)
+  const undoStack = useRef<Snap[]>([])
+  const redoStack = useRef<Snap[]>([])
+  const [saved] = useState(readPlace)
+  const openedAtEnd = useRef(saved == null)
+  const lines = useMemo(() => body.split('\n'), [body])
+  const endLine = Math.max(0, lines.length - 1)
+  const place = useRef<Place>(
+    saved ?? { mode: 'source', line: endLine, source: endLine * LINE, sourceLeft: 0, preview: 0 },
+  )
+  const saveTimer = useRef(0)
+  const [cursor, setCursor] = useState<Point>({ line: saved ? Math.min(saved.line, endLine) : endLine, column: 0 })
+  const [anchor, setAnchor] = useState<Point | null>(null)
+  const [focused, setFocused] = useState(false)
+  const [preview, setPreview] = useState(saved?.mode === 'preview')
   const [openLine, setOpenLine] = useState<number | null>(null)
   const [query, setQuery] = useState('')
   const [regex, setRegex] = useState(false)
   const [sensitive, setSensitive] = useState(false)
   const [active, setActive] = useState(0)
+  const [scrollTop, setScrollTop] = useState(() => {
+    if (!saved) return endLine * LINE
+    if (saved.source > endLine * LINE + 200) return endLine * LINE
+    return saved.source
+  })
+  const [scrollLeft, setScrollLeft] = useState(() => saved?.sourceLeft ?? 0)
+  const [viewHeight, setViewHeight] = useState(640)
   const headings = markdownHeadings(body)
-  const path = headingPath(headings, cursorLine)
-  const lines = body.split('\n')
+  const path = headingPath(headings, cursor.line)
   const found = useMemo(() => collectMatches(body, query, regex, sensitive), [body, query, regex, sensitive])
+  const offsets = useMemo(() => lineOffsets(body), [body])
+  const headingRow = useMemo(() => headingRows(lines), [lines])
+  const gutter = Math.max(3, String(lines.length).length) * 10 + 20
+  const sheetWidth = gutter + lines.reduce((max, line) => Math.max(max, line.length), 0) * 16 + 48
+  const start = Math.max(0, Math.min(lines.length - 1, Math.floor(scrollTop / LINE) - OVERSCAN))
+  const end = Math.min(lines.length, Math.ceil((scrollTop + viewHeight) / LINE) + OVERSCAN)
+  const selection = useMemo(() => selectionSpan(anchor, cursor), [anchor, cursor])
 
   useEffect(() => {
-    if (pendingLine.current != null) {
-      const line = pendingLine.current
-      pendingLine.current = null
-      if (!preview) revealLine(inputRef.current, line)
-      syncScroll()
-      return
+    place.current.line = cursor.line
+    place.current.mode = preview ? 'preview' : 'source'
+    rememberSoon()
+  }, [cursor.line, preview])
+
+  useEffect(() => {
+    const frame = frameRef.current
+    if (!frame || preview) return
+    const observer = new ResizeObserver(() => setViewHeight(frame.clientHeight || 640))
+    observer.observe(frame)
+    setViewHeight(frame.clientHeight || 640)
+    return () => observer.disconnect()
+  }, [preview])
+
+  useLayoutEffect(() => {
+    if (preview) return
+    const frame = frameRef.current
+    if (!frame) return
+    const top = openedAtEnd.current ? frame.scrollHeight : place.current.source
+    frame.scrollTop = top
+    frame.scrollLeft = place.current.sourceLeft
+    setScrollTop(frame.scrollTop)
+    setScrollLeft(frame.scrollLeft)
+    if (openedAtEnd.current) {
+      place.current.source = frame.scrollTop
+      openedAtEnd.current = false
     }
-    const input = inputRef.current
-    if (caret.current == null || !input || preview) return
-    const pos = caret.current
-    caret.current = null
-    input.setSelectionRange(pos, pos)
-  }, [body, preview])
+    imeRef.current?.focus()
+  }, [preview])
+
+  useLayoutEffect(() => {
+    if (preview) return
+    const frame = frameRef.current
+    if (!frame) return
+    const y = cursor.line * LINE
+    const view = frame.clientHeight
+    let next = frame.scrollTop
+    if (y < next) next = Math.max(0, y - view / 3)
+    else if (y + LINE > next + view) next = Math.max(0, y - view / 3)
+    if (next !== frame.scrollTop) {
+      frame.scrollTop = next
+      setScrollTop(frame.scrollTop)
+    }
+  }, [cursor, preview, body])
+
+  useLayoutEffect(() => {
+    if (preview) return
+    const frame = frameRef.current
+    if (!frame) return
+    const cell = frame.querySelector(`[data-line="${cursor.line}"] .log-cell`)
+    const x = cell instanceof HTMLElement ? columnX(cell, cursor.column) : 12
+    const y = cursor.line * LINE
+    if (caretRef.current) caretRef.current.style.transform = `translate(${gutter + x}px, ${y}px)`
+    if (imeRef.current && !composing.current) imeRef.current.style.transform = `translate(${gutter + x}px, ${y}px)`
+  }, [cursor, preview, body, gutter, focused, scrollTop])
 
   useEffect(() => {
-    if (!revealSearch.current) return
+    if (!preview || !revealSearch.current) return
     revealSearch.current = false
-    const match = found.matches[active]
-    if (!match) return
-    if (preview) {
-      document.querySelector('.log-preview [data-find-current]')?.scrollIntoView({ block: 'center' })
-      return
-    }
-    showMatch(inputRef.current, match)
-    syncScroll()
-  }, [active, found, preview, query, regex, sensitive])
+    document.querySelector('.log-preview [data-find-current]')?.scrollIntoView({ block: 'center' })
+  }, [active, preview, query])
 
   useEffect(() => {
     if (openLine == null) return
@@ -71,68 +138,194 @@ export function LogPage({ body, onChange }: LogPageProps) {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        const target = event.target
+        if (target instanceof HTMLElement && target.closest('.log-find')) return
         event.preventDefault()
         findRef.current?.focus()
         findRef.current?.select()
       }
     }
+    function onLeave() {
+      window.clearTimeout(saveTimer.current)
+      writePlace(place.current)
+    }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('pagehide', onLeave)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('pagehide', onLeave)
+      onLeave()
+    }
   }, [])
 
-  function syncScroll() {
-    const input = inputRef.current
-    if (!input) return
-    if (gutterRef.current) gutterRef.current.scrollTop = input.scrollTop
-    if (highlightRef.current) {
-      highlightRef.current.scrollTop = input.scrollTop
-      highlightRef.current.scrollLeft = input.scrollLeft
-    }
+  function rememberSoon() {
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => writePlace(place.current), 200)
   }
 
-  function syncCursor(input: HTMLTextAreaElement) {
-    setCursorLine(input.value.slice(0, input.selectionStart).split('\n').length - 1)
+  function reveal(line: number) {
+    const frame = frameRef.current
+    if (!frame) return
+    const top = line * LINE
+    const view = frame.clientHeight || viewHeight
+    let next = frame.scrollTop
+    if (top < next || top + LINE > next + view) next = Math.max(0, top - view / 3)
+    frame.scrollTop = next
+    setScrollTop(frame.scrollTop)
+  }
+
+  function commit(next: string, caret: Point) {
+    if (next !== body) {
+      undoStack.current.push({ body, cursor })
+      if (undoStack.current.length > 200) undoStack.current.shift()
+      redoStack.current = []
+      onChange(next)
+    }
+    setAnchor(null)
+    setCursor(caret)
+    goal.current = caret.column
+  }
+
+  function undo() {
+    const snap = undoStack.current.pop()
+    if (!snap) return
+    redoStack.current.push({ body, cursor })
+    setAnchor(null)
+    setCursor(snap.cursor)
+    onChange(snap.body)
+  }
+
+  function redo() {
+    const snap = redoStack.current.pop()
+    if (!snap) return
+    undoStack.current.push({ body, cursor })
+    setAnchor(null)
+    setCursor(snap.cursor)
+    onChange(snap.body)
+  }
+
+  function selectedRange(): [Point, Point] | null {
+    if (!anchor || samePoint(anchor, cursor)) return null
+    return orderPoints(anchor, cursor)
+  }
+
+  function insertText(text: string) {
+    const range = selectedRange()
+    const start = range ? range[0] : cursor
+    const finish = range ? range[1] : cursor
+    const edited = spliceLines(lines, start, finish, text)
+    commit(edited.text, edited.caret)
+  }
+
+  function erase(backward: boolean) {
+    const range = selectedRange()
+    if (range) {
+      const edited = spliceLines(lines, range[0], range[1], '')
+      commit(edited.text, edited.caret)
+      return
+    }
+    if (backward) {
+      if (cursor.column === 0 && cursor.line === 0) return
+      const start = cursor.column === 0 ? { line: cursor.line - 1, column: lines[cursor.line - 1]?.length ?? 0 } : { line: cursor.line, column: cursor.column - 1 }
+      const edited = spliceLines(lines, start, cursor, '')
+      commit(edited.text, edited.caret)
+      return
+    }
+    const line = lines[cursor.line] ?? ''
+    if (cursor.column >= line.length && cursor.line >= lines.length - 1) return
+    const finish = cursor.column >= line.length ? { line: cursor.line + 1, column: 0 } : { line: cursor.line, column: cursor.column + 1 }
+    const edited = spliceLines(lines, cursor, finish, '')
+    commit(edited.text, edited.caret)
+  }
+
+  function moveTo(point: Point, shift: boolean) {
+    const next = clampPoint(point, lines)
+    if (shift) setAnchor((current) => current ?? cursor)
+    else setAnchor(null)
+    setCursor(next)
+    goal.current = next.column
+    reveal(next.line)
+  }
+
+  function moveVertical(delta: number, shift: boolean) {
+    const line = Math.max(0, Math.min(lines.length - 1, cursor.line + delta))
+    moveTo({ line, column: Math.min(goal.current, lines[line]?.length ?? 0) }, shift)
+  }
+
+  function pointFromEvent(event: { clientX: number; clientY: number }): Point {
+    const frame = frameRef.current
+    if (!frame) return cursor
+    const rect = frame.getBoundingClientRect()
+    const line = Math.max(0, Math.min(lines.length - 1, Math.floor((event.clientY - rect.top + frame.scrollTop) / LINE)))
+    const cell = frame.querySelector(`[data-line="${line}"] .log-cell`)
+    if (!(cell instanceof HTMLElement)) return { line, column: 0 }
+    return { line, column: columnAt(cell, event.clientX) }
+  }
+
+  function onFrameScroll() {
+    const frame = frameRef.current
+    if (!frame) return
+    setScrollTop(frame.scrollTop)
+    setScrollLeft(frame.scrollLeft)
+    place.current.source = frame.scrollTop
+    place.current.sourceLeft = frame.scrollLeft
+    place.current.mode = 'source'
+    rememberSoon()
   }
 
   function jump(line: number) {
     setOpenLine(null)
-    setCursorLine(line)
-    if (preview) {
-      document.getElementById(`log-line-${line}`)?.scrollIntoView({ block: 'center' })
-      return
+    const next = Math.max(0, Math.min(lines.length - 1, line))
+    setAnchor(null)
+    setCursor({ line: next, column: 0 })
+    goal.current = 0
+    if (preview) document.getElementById(`log-line-${next}`)?.scrollIntoView({ block: 'center' })
+    else {
+      reveal(next)
+      imeRef.current?.focus()
     }
-    revealLine(inputRef.current, line)
-    syncScroll()
   }
 
   function addToday() {
-    const heading = `# ${todayISO()}`
-    const line = body.split('\n').findIndex((item) => item.trim() === heading)
-    if (line >= 0) {
-      jump(line)
+    const heading = todayStamp()
+    const base = body.replace(/\s+$/, '')
+    const next = base ? `${base}\n${heading}\n` : `${heading}\n`
+    const line = next.split('\n').length - 2
+    undoStack.current.push({ body, cursor })
+    redoStack.current = []
+    setAnchor(null)
+    setCursor({ line, column: heading.length })
+    goal.current = heading.length
+    onChange(next)
+    requestAnimationFrame(() => reveal(line))
+  }
+
+  function showFound(match: Match) {
+    if (preview) {
+      revealSearch.current = true
       return
     }
-    pendingLine.current = 0
-    const rest = body.replace(/^\n+/, '')
-    onChange(rest ? `${heading}\n\n${rest}` : `${heading}\n\n`)
+    const origin = offsets[match.line] ?? 0
+    const line = Math.min(match.line, lines.length - 1)
+    setAnchor({ line, column: Math.max(0, match.start - origin) })
+    setCursor({ line, column: Math.max(0, match.end - origin) })
+    reveal(line)
   }
 
   function armSearch(nextQuery: string, nextRegex: boolean, nextSensitive: boolean) {
     const next = collectMatches(body, nextQuery, nextRegex, nextSensitive)
-    revealSearch.current = true
     setQuery(nextQuery)
     setRegex(nextRegex)
     setSensitive(nextSensitive)
     setActive(0)
-    if (next.matches[0]) setCursorLine(next.matches[0].line)
+    if (next.matches[0]) showFound(next.matches[0])
   }
 
   function stepMatch(delta: number) {
     if (found.matches.length === 0) return
     const next = (active + delta + found.matches.length) % found.matches.length
-    revealSearch.current = true
     setActive(next)
-    setCursorLine(found.matches[next].line)
+    showFound(found.matches[next])
   }
 
   const count = found.matches.length
@@ -228,42 +421,174 @@ export function LogPage({ body, onChange }: LogPageProps) {
         </div>
       </div>
       {preview ? (
-        <LogPreview source={body} matches={found.matches} active={active} />
+        <LogPreview source={body} matches={found.matches} active={active} scrollerRef={previewRef} onScroll={() => {
+          const node = previewRef.current
+          if (!node) return
+          place.current.preview = node.scrollTop
+          place.current.mode = 'preview'
+          rememberSoon()
+        }} />
       ) : (
-        <div className="log-code">
-          <div className="log-gutter" ref={gutterRef} aria-hidden="true">
-            {lines.map((_, index) => (
-              <span key={index} className={index === cursorLine ? 'log-no current' : 'log-no'}>
-                {index + 1}
-              </span>
-            ))}
-          </div>
-          <div className="log-editor">
-            <pre className="log-highlight" ref={highlightRef} aria-hidden="true">
-              {highlightText(body, found.matches, active)}
-            </pre>
+        <div
+          className="log-frame"
+          ref={frameRef}
+          onScroll={onFrameScroll}
+          onMouseDown={(event) => {
+            if (event.button !== 0) return
+            const target = event.target
+            if (target instanceof Element && target.closest('textarea')) return
+            event.preventDefault()
+            const point = pointFromEvent(event)
+            if (event.shiftKey) setAnchor((current) => current ?? cursor)
+            else setAnchor(point)
+            setCursor(point)
+            goal.current = point.column
+            imeRef.current?.focus()
+            const move = (ev: MouseEvent) => {
+              const next = pointFromEvent(ev)
+              setCursor(next)
+              goal.current = next.column
+            }
+            const up = () => {
+              window.removeEventListener('mousemove', move)
+              window.removeEventListener('mouseup', up)
+            }
+            window.addEventListener('mousemove', move)
+            window.addEventListener('mouseup', up)
+          }}
+        >
+          <div className="log-sheet" style={{ height: lines.length * LINE + 64, width: Math.max(sheetWidth, gutter + 32) }}>
+            {Array.from({ length: Math.max(0, end - start) }, (_, slot) => {
+              const index = start + slot
+              const text = lines[index] ?? ''
+              const origin = offsets[index] ?? 0
+              return (
+                <div key={index} className={selection && index > selection.start.line && index < selection.end.line ? 'log-row chosen' : 'log-row'} data-line={index} style={{ top: index * LINE }}>
+                  <span className={index === cursor.line ? 'log-no current' : 'log-no'} style={{ width: gutter, transform: `translateX(${scrollLeft}px)` }}>
+                    {index + 1}
+                  </span>
+                  <span className={headingRow[index] ? 'log-cell log-h' : 'log-cell'}>{paintLine(text, lineDecor(text, origin, found.matches, active, selection, index))}</span>
+                </div>
+              )
+            })}
+            {focused && !imeOpen && selection == null && <div ref={caretRef} className="log-caret" />}
             <textarea
-              ref={inputRef}
-              className="log-input"
+              ref={imeRef}
+              className={imeOpen ? 'log-ime composing' : 'log-ime'}
               aria-label="日志正文"
               spellCheck={false}
-              wrap="off"
-              value={body}
-              onChange={(event) => {
-                onChange(event.target.value)
-                syncCursor(event.target)
+              rows={1}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onCompositionStart={() => {
+                composing.current = true
+                setImeOpen(true)
               }}
-              onScroll={syncScroll}
-              onKeyUp={(event) => syncCursor(event.currentTarget)}
-              onClick={(event) => syncCursor(event.currentTarget)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Tab') return
+              onCompositionEnd={(event) => {
+                composing.current = false
+                setImeOpen(false)
+                const text = event.currentTarget.value
+                event.currentTarget.value = ''
+                if (text) insertText(text)
+              }}
+              onInput={(event) => {
+                if (composing.current || event.nativeEvent.isComposing) return
+                const text = event.currentTarget.value
+                if (!text) return
+                event.currentTarget.value = ''
+                insertText(text)
+              }}
+              onPaste={(event) => {
                 event.preventDefault()
-                const input = event.currentTarget
-                const start = input.selectionStart
-                const end = input.selectionEnd
-                caret.current = start + 1
-                onChange(`${body.slice(0, start)}\t${body.slice(end)}`)
+                insertText(event.clipboardData.getData('text/plain'))
+              }}
+              onCopy={(event) => {
+                const text = selectedText(lines, anchor, cursor)
+                if (!text) return
+                event.preventDefault()
+                event.clipboardData.setData('text/plain', text)
+              }}
+              onCut={(event) => {
+                const text = selectedText(lines, anchor, cursor)
+                if (!text) return
+                event.preventDefault()
+                event.clipboardData.setData('text/plain', text)
+                erase(true)
+              }}
+              onKeyDown={(event) => {
+                const shift = event.shiftKey
+                const command = event.ctrlKey || event.metaKey
+                if (command && event.key.toLowerCase() === 'z') {
+                  event.preventDefault()
+                  if (shift) redo()
+                  else undo()
+                  return
+                }
+                if (command && event.key.toLowerCase() === 'y') {
+                  event.preventDefault()
+                  redo()
+                  return
+                }
+                if (command && event.key.toLowerCase() === 'a') {
+                  event.preventDefault()
+                  setAnchor({ line: 0, column: 0 })
+                  const last = lines.length - 1
+                  setCursor({ line: last, column: lines[last]?.length ?? 0 })
+                  return
+                }
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  insertText('\n')
+                  return
+                }
+                if (event.key === 'Tab') {
+                  event.preventDefault()
+                  insertText('\t')
+                  return
+                }
+                if (event.key === 'Backspace') {
+                  event.preventDefault()
+                  erase(true)
+                  return
+                }
+                if (event.key === 'Delete') {
+                  event.preventDefault()
+                  erase(false)
+                  return
+                }
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                  event.preventDefault()
+                  const dir = event.key === 'ArrowLeft' ? -1 : 1
+                  const line = lines[cursor.line] ?? ''
+                  let column = cursor.column + dir
+                  let lineNo = cursor.line
+                  if (command) column = dir < 0 ? skipWord(line, cursor.column, -1) : skipWord(line, cursor.column, 1)
+                  if (column < 0 && lineNo > 0) {
+                    lineNo -= 1
+                    column = lines[lineNo]?.length ?? 0
+                  } else if (column > line.length && lineNo < lines.length - 1 && !command) {
+                    lineNo += 1
+                    column = 0
+                  }
+                  moveTo({ line: lineNo, column }, shift)
+                  return
+                }
+                if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  moveVertical(event.key === 'ArrowUp' ? -1 : 1, shift)
+                  return
+                }
+                if (event.key === 'Home' || event.key === 'End') {
+                  event.preventDefault()
+                  const column = event.key === 'Home' ? 0 : (lines[cursor.line]?.length ?? 0)
+                  moveTo({ line: cursor.line, column }, shift)
+                  return
+                }
+                if (event.key === 'PageUp' || event.key === 'PageDown') {
+                  event.preventDefault()
+                  const page = Math.max(1, Math.floor(viewHeight / LINE) - 1)
+                  moveVertical(event.key === 'PageUp' ? -page : page, shift)
+                }
               }}
             />
           </div>
@@ -272,6 +597,192 @@ export function LogPage({ body, onChange }: LogPageProps) {
     </div>
   )
 }
+
+const placeKey = 'myplans.daily.place'
+
+type Place = { mode: 'source' | 'preview'; line: number; source: number; sourceLeft: number; preview: number }
+
+function readPlace(): Place | null {
+  try {
+    const raw = localStorage.getItem(placeKey)
+    if (!raw) return null
+    const data = JSON.parse(raw) as Partial<Place>
+    const { mode, line, source, sourceLeft, preview } = data
+    if ((mode !== 'source' && mode !== 'preview') || line == null || source == null || preview == null) return null
+    if (!Number.isFinite(line) || !Number.isFinite(source) || !Number.isFinite(preview)) return null
+    return {
+      mode,
+      line: Math.max(0, line),
+      source: Math.max(0, source),
+      sourceLeft: sourceLeft != null && Number.isFinite(sourceLeft) ? Math.max(0, sourceLeft) : 0,
+      preview: Math.max(0, preview),
+    }
+  } catch {
+    return null
+  }
+}
+
+function writePlace(place: Place) {
+  try {
+    localStorage.setItem(placeKey, JSON.stringify(place))
+  } catch {
+    return
+  }
+}
+
+function headingRows(lines: string[]): boolean[] {
+  let fence = false
+  return lines.map((line) => {
+    const heading = !fence && /^#{1,6}(\s+.*)?$/.test(line)
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence
+    return heading
+  })
+}
+
+function samePoint(a: Point, b: Point): boolean {
+  return a.line === b.line && a.column === b.column
+}
+
+function comparePoint(a: Point, b: Point): number {
+  if (a.line !== b.line) return a.line - b.line
+  return a.column - b.column
+}
+
+function orderPoints(a: Point, b: Point): [Point, Point] {
+  return comparePoint(a, b) <= 0 ? [a, b] : [b, a]
+}
+
+function clampPoint(point: Point, lines: string[]): Point {
+  const line = Math.max(0, Math.min(lines.length - 1, point.line))
+  return { line, column: Math.max(0, Math.min(lines[line]?.length ?? 0, point.column)) }
+}
+
+function selectionSpan(anchor: Point | null, cursor: Point): { start: Point; end: Point } | null {
+  if (!anchor || samePoint(anchor, cursor)) return null
+  const [start, end] = orderPoints(anchor, cursor)
+  return { start, end }
+}
+
+function spliceLines(lines: string[], start: Point, end: Point, insert: string): { text: string; caret: Point } {
+  const [a, b] = orderPoints(start, end)
+  const head = (lines[a.line] ?? '').slice(0, a.column)
+  const tail = (lines[b.line] ?? '').slice(b.column)
+  const parts = `${head}${insert}${tail}`.split('\n')
+  const next = lines.slice(0, a.line).concat(parts, lines.slice(b.line + 1))
+  const insertParts = insert.split('\n')
+  const column = insertParts.length === 1 ? head.length + insert.length : insertParts[insertParts.length - 1].length
+  return { text: next.join('\n'), caret: { line: a.line + parts.length - 1, column } }
+}
+
+function selectedText(lines: string[], anchor: Point | null, cursor: Point): string {
+  const span = selectionSpan(anchor, cursor)
+  if (!span) return ''
+  const [start, end] = [span.start, span.end]
+  if (start.line === end.line) return (lines[start.line] ?? '').slice(start.column, end.column)
+  const chunks = [(lines[start.line] ?? '').slice(start.column)]
+  for (let line = start.line + 1; line < end.line; line += 1) chunks.push(lines[line] ?? '')
+  chunks.push((lines[end.line] ?? '').slice(0, end.column))
+  return chunks.join('\n')
+}
+
+function skipWord(line: string, column: number, dir: -1 | 1): number {
+  let index = column
+  if (dir < 0) {
+    while (index > 0 && /\s/.test(line[index - 1] ?? '')) index -= 1
+    while (index > 0 && !/\s/.test(line[index - 1] ?? '')) index -= 1
+    return index
+  }
+  while (index < line.length && !/\s/.test(line[index] ?? '')) index += 1
+  while (index < line.length && /\s/.test(line[index] ?? '')) index += 1
+  return index
+}
+
+function columnAt(cell: HTMLElement, clientX: number): number {
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+  let offset = 0
+  let best = 0
+  let node = walker.nextNode() as Text | null
+  while (node) {
+    for (let index = 0; index < node.data.length; index += 1) {
+      const range = document.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index + 1)
+      const rect = range.getClientRects()[0]
+      if (!rect) continue
+      if (clientX < rect.left + rect.width / 2) return offset + index
+      best = offset + index + 1
+    }
+    offset += node.data.length
+    node = walker.nextNode() as Text | null
+  }
+  return best
+}
+
+function columnX(cell: HTMLElement, column: number): number {
+  const host = cell.getBoundingClientRect().left
+  if (column <= 0) return 12
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+  let seen = 0
+  let node = walker.nextNode() as Text | null
+  while (node) {
+    if (seen + node.data.length >= column) {
+      const range = document.createRange()
+      range.setStart(node, column - seen)
+      range.collapse(true)
+      const rect = range.getClientRects()[0]
+      if (rect) return rect.left - host
+    }
+    seen += node.data.length
+    node = walker.nextNode() as Text | null
+  }
+  return cell.getBoundingClientRect().width
+}
+
+type Decor = { start: number; end: number; find: boolean; current: boolean; selected: boolean }
+
+function lineDecor(text: string, origin: number, matches: Match[], active: number, selection: { start: Point; end: Point } | null, line: number): Decor[] {
+  const ranges: Decor[] = []
+  matches.forEach((match, index) => {
+    if (match.end <= origin || match.start >= origin + text.length) return
+    ranges.push({
+      start: Math.max(0, match.start - origin),
+      end: Math.min(text.length, match.end - origin),
+      find: true,
+      current: index === active,
+      selected: false,
+    })
+  })
+  if (selection && line >= selection.start.line && line <= selection.end.line) {
+    const start = line === selection.start.line ? selection.start.column : 0
+    const end = line === selection.end.line ? selection.end.column : text.length
+    if (end > start) ranges.push({ start, end, find: false, current: false, selected: true })
+  }
+  return ranges
+}
+
+function paintLine(text: string, ranges: Decor[]): ReactNode {
+  if (!text) return ''
+  const cuts = new Set<number>([0, text.length])
+  ranges.forEach((range) => {
+    cuts.add(range.start)
+    cuts.add(range.end)
+  })
+  const points = [...cuts].filter((point) => point >= 0 && point <= text.length).sort((a, b) => a - b)
+  return points.slice(0, -1).map((from, index) => {
+    const to = points[index + 1]
+    if (from === to) return null
+    const slice = text.slice(from, to)
+    const hit = ranges.find((range) => range.start <= from && range.end >= to)
+    if (!hit) return <span key={from}>{slice}</span>
+    const className = [hit.selected ? 'log-select' : '', hit.find ? (hit.current ? 'log-mark current' : 'log-mark') : ''].filter(Boolean).join(' ')
+    return (
+      <span key={from} className={className}>
+        {slice}
+      </span>
+    )
+  })
+}
+
 
 function headingPath(headings: MarkdownHeading[], line: number): MarkdownHeading[] {
   const path: MarkdownHeading[] = []
@@ -334,45 +845,10 @@ function locate(text: string, start: number, end: number): Match {
   return { start, end, line: text.slice(0, start).split('\n').length - 1 }
 }
 
-function highlightText(body: string, matches: Match[], active: number): ReactNode {
-  if (matches.length === 0) return body
-  const nodes: ReactNode[] = []
-  let cursor = 0
-  matches.forEach((match, index) => {
-    if (match.start < cursor) return
-    if (match.start > cursor) nodes.push(body.slice(cursor, match.start))
-    nodes.push(
-      <mark key={index} className={index === active ? 'log-mark current' : 'log-mark'}>
-        {body.slice(match.start, match.end)}
-      </mark>,
-    )
-    cursor = match.end
-  })
-  if (cursor < body.length) nodes.push(body.slice(cursor))
-  return nodes
-}
+const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
-function showMatch(input: HTMLTextAreaElement | null, match: Match) {
-  if (!input) return
-  input.setSelectionRange(match.start, match.end)
-  const style = getComputedStyle(input)
-  const lineHeight = Number.parseFloat(style.lineHeight)
-  const padding = Number.parseFloat(style.paddingTop)
-  if (Number.isFinite(lineHeight)) input.scrollTop = Math.max(0, padding + match.line * lineHeight - input.clientHeight / 3)
-}
-
-function revealLine(input: HTMLTextAreaElement | null, line: number) {
-  if (!input) return
-  const lines = input.value.split('\n')
-  const safe = Math.max(0, Math.min(line, Math.max(lines.length - 1, 0)))
-  let offset = 0
-  for (let index = 0; index < safe; index += 1) offset += lines[index].length + 1
-  input.focus()
-  input.setSelectionRange(offset, offset + lines[safe].length)
-  const style = getComputedStyle(input)
-  const lineHeight = Number.parseFloat(style.lineHeight)
-  const padding = Number.parseFloat(style.paddingTop)
-  if (Number.isFinite(lineHeight)) input.scrollTop = Math.max(0, padding + safe * lineHeight - input.clientHeight / 3)
+function todayStamp(now = new Date()): string {
+  return `### ${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()} ${weekdays[now.getDay()]}`
 }
 
 type Part = { text: string; start: number }
@@ -384,10 +860,22 @@ type Block =
   | { kind: 'hr'; line: number }
   | { kind: 'p'; line: number; parts: Part[] }
 
-function LogPreview({ source, matches, active }: { source: string; matches: Match[]; active: number }) {
+function LogPreview({
+  source,
+  matches,
+  active,
+  scrollerRef,
+  onScroll,
+}: {
+  source: string
+  matches: Match[]
+  active: number
+  scrollerRef: Ref<HTMLElement>
+  onScroll: () => void
+}) {
   const blocks = parseBlocks(source)
   return (
-    <article className="log-preview markdown">
+    <article ref={scrollerRef} className="log-preview markdown" onScroll={onScroll}>
       <div className="log-preview-inner">
         {blocks.map((block) => {
           const id = `log-line-${block.line}`

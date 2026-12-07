@@ -397,14 +397,23 @@ export default function App() {
               closeDrawer()
             }}
           >
-              <header className="top">
+              <header className={surface === 'logs' ? 'top plain' : 'top'}>
+                {surface === 'logs' ? (
+                  <div className="plain-bar">
+                    <h1>Daily</h1>
+                    <nav className="plain-nav" aria-label="页面">
+                      <a href="#plans">项目计划</a>
+                      <a href="#notes">感想</a>
+                    </nav>
+                  </div>
+                ) : (
                 <div className="night-banner">
                   <StarryNight />
                   <h1>
                     <span className="night-emoji" aria-hidden="true">
-                      {surface === 'notes' ? '🎙' : surface === 'logs' ? '📒' : '📝'}
+                      {surface === 'notes' ? '🎙' : '📝'}
                     </span>
-                    {surface === 'notes' ? '感想' : surface === 'logs' ? 'Daily' : '项目计划'}
+                    {surface === 'notes' ? '感想' : '项目计划'}
                     <nav className="night-nav" aria-label="页面">
                       {surface !== 'plans' && (
                         <a className="night-link" href="#plans">
@@ -416,14 +425,13 @@ export default function App() {
                           感想
                         </a>
                       )}
-                      {surface !== 'logs' && (
-                        <a className="night-link" href="#log">
-                          Daily
-                        </a>
-                      )}
+                      <a className="night-link" href="#log">
+                        Daily
+                      </a>
                     </nav>
                   </h1>
                 </div>
+                )}
                 {surface === 'notes' ? (
                 <div className="toolbar note-bar">
                   <p className="lede">随手记一条，像说给自己听。</p>
