@@ -1292,6 +1292,7 @@ textarea {
   font-weight: 650;
   line-height: 1.35;
   padding: 0;
+  scroll-margin-top: 8px;
 }
 
 .page .milkdown .ProseMirror h1 { font-size: 1.6rem; margin: 1.15em 0 0.35em; }
@@ -1558,11 +1559,6 @@ textarea {
   cursor: pointer;
 }
 
-.outline-item[aria-current='true'] {
-  color: var(--ink);
-  font-weight: 650;
-}
-
 .outline-label {
   display: block;
   min-width: 0;
@@ -1593,11 +1589,6 @@ textarea {
 }
 
 .outline-item:hover .outline-dash { background: #b7b1a4; }
-
-.outline-item[aria-current='true'] .outline-dash,
-.outline-item[aria-current='true']:hover .outline-dash {
-  background: var(--accent);
-}
 
 .page-inner { max-width: 46rem; margin: 0 auto; }
 
