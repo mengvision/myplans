@@ -3,7 +3,7 @@ export type LineToken = { start: number; end: number; color: string; style: numb
 let worker: Worker | null = null
 let nextId = 0
 
-export function highlightLog(source: string): Promise<LineToken[][]> {
+export function highlightLog(source: string, theme: 'light-plus' | 'dark-plus' = 'light-plus'): Promise<LineToken[][]> {
   worker ??= new Worker(new URL('./highlight.worker.ts', import.meta.url), { type: 'module' })
   const id = ++nextId
   const current = worker
@@ -21,6 +21,6 @@ export function highlightLog(source: string): Promise<LineToken[][]> {
     }
     current.addEventListener('message', onMessage)
     current.addEventListener('error', onError)
-    current.postMessage({ id, source })
+    current.postMessage({ id, source, theme })
   })
 }

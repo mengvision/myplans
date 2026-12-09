@@ -72,6 +72,7 @@ export const suggestedTags = ['设计', '研发', '文案', '数据', '合规', 
 
 export const noteCategory = 'note'
 export const logCategory = 'log'
+export const draftCategory = 'draft'
 
 export function isNote(task: { category: string }): boolean {
   return task.category === noteCategory
@@ -79,6 +80,10 @@ export function isNote(task: { category: string }): boolean {
 
 export function isLog(task: { category: string }): boolean {
   return task.category === logCategory
+}
+
+export function isDraft(task: { category: string }): boolean {
+  return task.category === draftCategory
 }
 
 export type MarkdownHeading = { level: number; text: string; line: number }

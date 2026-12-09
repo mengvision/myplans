@@ -1,6 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import { bootCodeStyle } from './codeStyle.ts'
+
+bootCodeStyle()
 import { AuthScreen } from './components/AuthScreen.tsx'
 import { ShareView } from './components/ShareView.tsx'
 

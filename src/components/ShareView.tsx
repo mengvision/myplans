@@ -6,7 +6,7 @@ type SharedPage = {
   body: string
   due: string
   tags: string[]
-  kind: 'note' | 'plan'
+  kind: 'note' | 'plan' | 'draft'
 }
 
 type Gate =
@@ -99,7 +99,7 @@ export function ShareView({ token }: { token: string }) {
           <p className="share-banner">只能查看这一页</p>
           <div className="page-scroll">
             <div className="page-inner">
-              <p className="share-kicker">{gate.page.kind === 'note' ? '感想' : '项目计划'}</p>
+              <p className="share-kicker">{gate.page.kind === 'note' ? '感想' : gate.page.kind === 'draft' ? '草稿' : '项目计划'}</p>
               <h1 className="page-title">{gate.page.title.trim() || '未命名'}</h1>
               <ShareMeta page={gate.page} />
               <PageEditor key={token} initial={gate.page.body} readOnly />
@@ -188,7 +188,7 @@ function keepOnThisPage(event: MouseEvent) {
 function parsePage(payload: unknown): SharedPage | null {
   if (!isRecord(payload)) return null
   if (typeof payload.title !== 'string' || typeof payload.body !== 'string' || typeof payload.due !== 'string') return null
-  if (payload.kind !== 'note' && payload.kind !== 'plan') return null
+  if (payload.kind !== 'note' && payload.kind !== 'plan' && payload.kind !== 'draft') return null
   if (!Array.isArray(payload.tags) || payload.tags.some((tag) => typeof tag !== 'string')) return null
   return { title: payload.title, body: payload.body, due: payload.due, tags: payload.tags, kind: payload.kind }
 }

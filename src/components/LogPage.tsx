@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { shikiTheme, useCodeStyle } from '../codeStyle'
 import { markdownHeadings, type MarkdownHeading } from '../domain'
 import { highlightLog, type LineToken } from '../logHighlight'
 
@@ -64,6 +65,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
   const path = headingPath(headings, cursor.line)
   const found = useMemo(() => collectMatches(sourceText, query, regex, sensitive), [sourceText, query, regex, sensitive])
   const offsets = useMemo(() => lineOffsets(sourceText), [sourceText])
+  const codeStyle = useCodeStyle()
   const [colors, setColors] = useState<LineToken[][]>([])
   const gutter = Math.max(3, String(lines.length).length) * 10 + 20
   const layout = useMemo(() => layoutLines(lines, columns), [lines, columns])
@@ -74,7 +76,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
   useEffect(() => {
     let alive = true
     const timer = window.setTimeout(() => {
-      highlightLog(sourceText)
+      highlightLog(sourceText, shikiTheme(codeStyle))
         .then((next) => {
           if (alive) setColors(next)
         })
@@ -84,7 +86,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
       alive = false
       window.clearTimeout(timer)
     }
-  }, [sourceText])
+  }, [codeStyle, sourceText])
 
   useEffect(() => {
     place.current.line = cursor.line

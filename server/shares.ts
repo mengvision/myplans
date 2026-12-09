@@ -127,7 +127,7 @@ function pagePayload(task: StoredTask) {
     body: task.body,
     due: task.due,
     tags: task.tags,
-    kind: task.category === 'note' ? 'note' : 'plan',
+    kind: task.category === 'note' ? 'note' : task.category === 'draft' ? 'draft' : 'plan',
   }
 }
 

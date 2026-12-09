@@ -1,0 +1,28 @@
+.page .milkdown .milkdown-code-block .cm-editor,
+.page .milkdown .milkdown-code-block .cm-scroller,
+.page .milkdown .milkdown-code-block .cm-gutters {
+  background-color: #ffffff;
+}
+
+.page .milkdown .milkdown-code-block .cm-content {
+  color: #000000;
+  caret-color: #000000;
+}
+
+html[data-code-style='vscode-dark'] .page .milkdown .milkdown-code-block,
+html[data-code-style='vscode-dark'] .page .milkdown .milkdown-code-block .cm-editor,
+html[data-code-style='vscode-dark'] .page .milkdown .milkdown-code-block .cm-scroller,
+html[data-code-style='vscode-dark'] .page .milkdown .milkdown-code-block .cm-gutters {
+  background-color: #1e1e1e;
+  color: #d4d4d4;
+}
+
+html[data-code-style='vscode-dark'] .page .milkdown .milkdown-code-block .cm-content {
+  color: #d4d4d4;
+  caret-color: #aeafad;
+}
+
+html[data-code-style='vscode-dark'] .page .milkdown .milkdown-code-block .tools,
+html[data-code-style='vscode-dark'] .page .milkdown .milkdown-code-block .language-button {
+  color: #d4d4d4;
+}

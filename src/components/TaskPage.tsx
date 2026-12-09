@@ -18,7 +18,7 @@ type TaskPageProps = {
   groups: Group[]
   categories: CategoryItem[]
   parentTitle: string
-  variant?: 'task' | 'note'
+  variant?: 'task' | 'note' | 'draft'
   autoFocusTitle: boolean
   expanded: boolean
   onToggleExpand: () => void
@@ -33,6 +33,8 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
   const shareAnchorRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef(task.body)
   const due = dueInfo(task.due, task.status)
+  const writing = variant === 'note' || variant === 'draft'
+  const sheetName = variant === 'draft' ? '草稿' : variant === 'note' ? '感想' : '任务'
 
   useEffect(() => {
     if (!autoFocusTitle) return
@@ -55,7 +57,7 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
         <button type="button" className="icon-btn" aria-pressed={expanded} aria-label={expanded ? '半屏' : '全屏'} onClick={onToggleExpand}>
           {expanded ? <CollapseIcon /> : <ExpandIcon />}
         </button>
-        <button type="button" className="icon-btn" aria-label="导出 Markdown" onClick={() => downloadMarkdown(task.title, bodyRef.current, variant === 'note' ? '感想' : '任务')}>
+        <button type="button" className="icon-btn" aria-label="导出 Markdown" onClick={() => downloadMarkdown(task.title, bodyRef.current, sheetName)}>
           <DownloadIcon />
         </button>
         <div className="share-anchor" ref={shareAnchorRef}>
@@ -87,7 +89,7 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
             autoComplete="off"
             onChange={(event) => onChange({ title: event.target.value })}
           />
-          {variant === 'note' ? (
+          {writing ? (
             <label className="note-when">
               <span className="sr-only">日期</span>
               <input type="date" value={task.due} onChange={(event) => onChange({ due: event.target.value })} />
@@ -162,7 +164,7 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
           <PageEditor
             key={task.id}
             initial={task.body}
-            placeholder={variant === 'note' ? '想到什么就写。输入 / 补上 Markdown 符号' : undefined}
+            placeholder={writing ? '想到什么就写。输入 / 补上 Markdown 符号' : undefined}
             onMarkdown={(body) => {
               bodyRef.current = body
               onChange({ body })

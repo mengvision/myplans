@@ -5,6 +5,8 @@ import { replaceAll } from '@milkdown/kit/utils'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/classic.css'
+import '../codeBlock.css'
+import { codeMirrorTheme, useCodeStyle } from '../codeStyle'
 import { markdownSlash } from './markdownSlash'
 import { OutlineRail } from './OutlineRail'
 import { typoraMarks } from './typoraMarks'
@@ -17,14 +19,15 @@ type PageEditorProps = {
 }
 
 export function PageEditor({ initial, placeholder, onMarkdown, readOnly = false }: PageEditorProps) {
+  const style = useCodeStyle()
   return (
-    <MilkdownProvider>
-      <CrepeBody initial={initial} placeholder={placeholder} onMarkdown={onMarkdown} readOnly={readOnly} />
+    <MilkdownProvider key={style}>
+      <CrepeBody style={style} initial={initial} placeholder={placeholder} onMarkdown={onMarkdown} readOnly={readOnly} />
     </MilkdownProvider>
   )
 }
 
-function CrepeBody({ initial, placeholder, onMarkdown, readOnly = false }: PageEditorProps) {
+function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }: PageEditorProps & { style: ReturnType<typeof useCodeStyle> }) {
   const initialRef = useRef(initial)
   const notify = useRef(onMarkdown)
   const crepeRef = useRef<Crepe | null>(null)
@@ -61,20 +64,23 @@ function CrepeBody({ initial, placeholder, onMarkdown, readOnly = false }: PageE
             }
           : {}),
       },
-      featureConfigs: locked
-        ? {}
-        : {
-            [Crepe.Feature.Placeholder]: {
-              text: placeholder ?? '输入 / 补上 Markdown 符号',
-            },
-            [Crepe.Feature.BlockEdit]: {
-              textGroup: null,
-              listGroup: null,
-              advancedGroup: null,
-              blockHandle: { shouldShow: () => false },
-              buildMenu: markdownSlash,
-            },
-          },
+      featureConfigs: {
+        [Crepe.Feature.CodeMirror]: { theme: codeMirrorTheme(style) },
+        ...(locked
+          ? {}
+          : {
+              [Crepe.Feature.Placeholder]: {
+                text: placeholder ?? '输入 / 补上 Markdown 符号',
+              },
+              [Crepe.Feature.BlockEdit]: {
+                textGroup: null,
+                listGroup: null,
+                advancedGroup: null,
+                blockHandle: { shouldShow: () => false },
+                buildMenu: markdownSlash,
+              },
+            }),
+      },
     })
     crepe.editor.use(typoraMarks)
     if (locked) crepe.setReadonly(true)

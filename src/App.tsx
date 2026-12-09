@@ -3,6 +3,7 @@ import { AccountMenu } from './components/AccountMenu'
 import { BoardView } from './components/BoardView'
 import { CategoryChoices } from './components/CategoryChoices'
 import { LogPage } from './components/LogPage'
+import { DraftBoard } from './components/DraftBoard'
 import { NoteList } from './components/NoteList'
 import { TableView } from './components/TableView'
 import { TaskPage } from './components/TaskPage'
@@ -15,6 +16,8 @@ import {
   filterTasks,
   groupName,
   insertTask,
+  draftCategory,
+  isDraft,
   isLog,
   isNote,
   logCategory,
@@ -37,11 +40,29 @@ import { BoardIcon, PlusIcon, SearchIcon, TableIcon } from './icons'
 
 type Toast = { message: string; undo?: () => void }
 type ViewMode = 'board' | 'table'
-type Surface = 'plans' | 'notes' | 'logs'
+type Surface = 'plans' | 'notes' | 'logs' | 'drafts'
+type DraftFlow = 'row' | 'column'
+
+function readDraftFlow(): DraftFlow {
+  try {
+    return localStorage.getItem('anye.draft.flow') === 'column' ? 'column' : 'row'
+  } catch {
+    return 'row'
+  }
+}
+
+function storeDraftFlow(flow: DraftFlow) {
+  try {
+    localStorage.setItem('anye.draft.flow', flow)
+  } catch {
+    return
+  }
+}
 
 function readSurface(): Surface {
   if (window.location.hash === '#notes') return 'notes'
   if (window.location.hash === '#log') return 'logs'
+  if (window.location.hash === '#drafts') return 'drafts'
   return 'plans'
 }
 
@@ -62,6 +83,7 @@ export default function App() {
   const [creatingId, setCreatingId] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [toast, setToast] = useState<Toast | null>(null)
+  const [draftFlow, setDraftFlow] = useState<DraftFlow>(readDraftFlow)
   const draftSnapshot = useRef<Task | null>(null)
 
   useEffect(() => {
@@ -109,7 +131,7 @@ export default function App() {
 
   useEffect(() => {
     const current = openTaskRecord ? displayTitle(openTaskRecord) : ''
-    const home = surface === 'notes' ? '感想' : surface === 'logs' ? 'Daily' : '项目计划'
+    const home = surface === 'notes' ? '感想' : surface === 'logs' ? 'Daily' : surface === 'drafts' ? '草稿本' : '项目计划'
     document.title = current ? `${current} · ${home}` : home === '项目计划' ? '项目计划' : `${home} · 项目计划`
   }, [openTaskRecord, surface])
 
@@ -138,7 +160,7 @@ export default function App() {
   useEffect(() => {
     function onHash() {
       const hash = window.location.hash
-      if (hash !== '#notes' && hash !== '#plans' && hash !== '#log') return
+      if (hash !== '#notes' && hash !== '#plans' && hash !== '#log' && hash !== '#drafts') return
       setSurface(readSurface())
       closeDrawer()
     }
@@ -175,6 +197,16 @@ export default function App() {
   const addNote = useCallback(() => {
     dropUntouchedDraft()
     const task = createTask({ category: noteCategory, status: groups[0]?.id ?? 'plan', due: todayISO() })
+    draftSnapshot.current = task
+    setTasks((current) => insertTask(current, task))
+    setCreatingId(task.id)
+    setExpanded(true)
+    setOpenId(task.id)
+  }, [dropUntouchedDraft, groups])
+
+  const addDraft = useCallback(() => {
+    dropUntouchedDraft()
+    const task = createTask({ category: draftCategory, status: groups[0]?.id ?? 'plan', due: todayISO() })
     draftSnapshot.current = task
     setTasks((current) => insertTask(current, task))
     setCreatingId(task.id)
@@ -282,6 +314,7 @@ export default function App() {
       event.preventDefault()
       if (surface === 'logs') return
       if (surface === 'notes') addNote()
+      else if (surface === 'drafts') addDraft()
       else addTask()
     }
     function blockSave(event: KeyboardEvent) {
@@ -295,10 +328,11 @@ export default function App() {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keydown', blockSave, true)
     }
-  }, [addNote, addTask, closeDrawer, expanded, openId, surface])
+  }, [addDraft, addNote, addTask, closeDrawer, expanded, openId, surface])
 
-  const planTasks = useMemo(() => tasks.filter((task) => !isNote(task) && !isLog(task)), [tasks])
+  const planTasks = useMemo(() => tasks.filter((task) => !isNote(task) && !isLog(task) && !isDraft(task)), [tasks])
   const notes = useMemo(() => sortNotes(tasks.filter(isNote)), [tasks])
+  const drafts = useMemo(() => sortNotes(tasks.filter(isDraft)), [tasks])
   const log = tasks.find(isLog) ?? null
 
   useEffect(() => {
@@ -405,6 +439,7 @@ export default function App() {
                     <nav className="plain-nav" aria-label="页面">
                       <a href="#plans">项目计划</a>
                       <a href="#notes">感想</a>
+                      <a href="#drafts">草稿本</a>
                     </nav>
                     <AccountMenu tone="ink" />
                   </div>
@@ -413,9 +448,9 @@ export default function App() {
                   <StarryNight />
                   <h1>
                     <span className="night-emoji" aria-hidden="true">
-                      {surface === 'notes' ? '🎙' : '📝'}
+                      {surface === 'notes' ? '🎙' : surface === 'drafts' ? '🗒' : '📝'}
                     </span>
-                    {surface === 'notes' ? '感想' : '项目计划'}
+                    {surface === 'notes' ? '感想' : surface === 'drafts' ? '草稿本' : '项目计划'}
                     <nav className="night-nav" aria-label="页面">
                       {surface !== 'plans' && (
                         <a className="night-link" href="#plans">
@@ -425,6 +460,11 @@ export default function App() {
                       {surface !== 'notes' && (
                         <a className="night-link" href="#notes">
                           感想
+                        </a>
+                      )}
+                      {surface !== 'drafts' && (
+                        <a className="night-link" href="#drafts">
+                          草稿本
                         </a>
                       )}
                       <a className="night-link" href="#log">
@@ -443,6 +483,46 @@ export default function App() {
                     记一条
                     <kbd>N</kbd>
                   </button>
+                </div>
+                ) : surface === 'drafts' ? (
+                <div className="toolbar note-bar">
+                  <p className="lede">先摊在这儿，写到一半也没关系。</p>
+                  <div className="cluster">
+                    <fieldset className="segment">
+                      <legend>排满</legend>
+                      <label>
+                        <input
+                          type="radio"
+                          name="draft-flow"
+                          value="row"
+                          checked={draftFlow === 'row'}
+                          onChange={() => {
+                            setDraftFlow('row')
+                            storeDraftFlow('row')
+                          }}
+                        />
+                        横向
+                      </label>
+                      <label>
+                        <input
+                          type="radio"
+                          name="draft-flow"
+                          value="column"
+                          checked={draftFlow === 'column'}
+                          onChange={() => {
+                            setDraftFlow('column')
+                            storeDraftFlow('column')
+                          }}
+                        />
+                        纵向
+                      </label>
+                    </fieldset>
+                    <button type="button" className="btn primary" aria-keyshortcuts="N" onClick={addDraft}>
+                      <PlusIcon />
+                      新开一页
+                      <kbd>N</kbd>
+                    </button>
+                  </div>
                 </div>
                 ) : surface === 'plans' ? (
                 <div className="toolbar">
@@ -506,6 +586,8 @@ export default function App() {
               <div className="view">
                 {surface === 'notes' ? (
                   <NoteList notes={notes} onOpen={openNote} onCreate={addNote} />
+                ) : surface === 'drafts' ? (
+                  <DraftBoard drafts={drafts} flow={draftFlow} onOpen={openNote} onCreate={addDraft} />
                 ) : surface === 'logs' ? (
                   log ? <LogPage body={log.body} onChange={(body) => patchTask(log.id, { body })} /> : null
                 ) : view === 'board' && !(filtered.length === 0 && filtersActive) ? (
@@ -561,8 +643,8 @@ export default function App() {
               task={openTaskRecord}
               groups={groups}
               categories={categories}
-              parentTitle={isNote(openTaskRecord) ? '感想' : '项目计划'}
-              variant={isNote(openTaskRecord) ? 'note' : 'task'}
+              parentTitle={isDraft(openTaskRecord) ? '草稿本' : isNote(openTaskRecord) ? '感想' : '项目计划'}
+              variant={isDraft(openTaskRecord) ? 'draft' : isNote(openTaskRecord) ? 'note' : 'task'}
               autoFocusTitle={creatingId === openTaskRecord.id}
               expanded={expanded}
               onToggleExpand={() => setExpanded((current) => !current)}
