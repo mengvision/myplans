@@ -1,4 +1,5 @@
 import { clearLegacyTasks, cloneTasks, normalizeTask, readLegacyTasks, seedTasks } from './data'
+import { apiFetch } from './session.ts'
 import { defaultCategories, defaultGroups, type CategoryItem, type Group, type Task } from './domain'
 
 export type Workspace = { tasks: Task[]; groups: Group[]; categories: CategoryItem[] }
@@ -14,7 +15,7 @@ export function loadTasks(): Promise<Workspace> {
 }
 
 export async function saveTasks(tasks: Task[]): Promise<void> {
-  const response = await fetch('/api/tasks', {
+  const response = await apiFetch('/api/tasks', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(tasks),
@@ -23,7 +24,7 @@ export async function saveTasks(tasks: Task[]): Promise<void> {
 }
 
 export async function saveCategories(categories: CategoryItem[]): Promise<void> {
-  const response = await fetch('/api/categories', {
+  const response = await apiFetch('/api/categories', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(categories),
@@ -32,7 +33,7 @@ export async function saveCategories(categories: CategoryItem[]): Promise<void> 
 }
 
 export async function saveGroups(groups: Group[]): Promise<void> {
-  const response = await fetch('/api/groups', {
+  const response = await apiFetch('/api/groups', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(groups),
@@ -41,7 +42,7 @@ export async function saveGroups(groups: Group[]): Promise<void> {
 }
 
 async function readOrImport(): Promise<Workspace> {
-  const response = await fetch('/api/tasks')
+  const response = await apiFetch('/api/tasks')
   if (!response.ok) throw new Error('读取本机数据库失败')
   const payload: unknown = await response.json()
   if (!isRecord(payload) || typeof payload.initialized !== 'boolean') {

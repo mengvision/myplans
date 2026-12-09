@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { BackIcon, CollapseIcon, DownloadIcon, ExpandIcon, TrashIcon } from '../icons'
+import { BackIcon, CollapseIcon, DownloadIcon, ExpandIcon, ShareIcon, TrashIcon } from '../icons'
+import { SharePanel } from './SharePanel'
 import { CategoryChoices } from './CategoryChoices'
 import { PageEditor } from './PageEditor'
 import {
@@ -28,6 +29,8 @@ type TaskPageProps = {
 
 export function TaskPage({ task, groups, categories, parentTitle, variant = 'task', autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
   const [tagDraft, setTagDraft] = useState('')
+  const [shareOpen, setShareOpen] = useState(false)
+  const shareAnchorRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef(task.body)
   const due = dueInfo(task.due, task.status)
 
@@ -55,6 +58,18 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
         <button type="button" className="icon-btn" aria-label="导出 Markdown" onClick={() => downloadMarkdown(task.title, bodyRef.current, variant === 'note' ? '感想' : '任务')}>
           <DownloadIcon />
         </button>
+        <div className="share-anchor" ref={shareAnchorRef}>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="分享"
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen((open) => !open)}
+          >
+            <ShareIcon />
+          </button>
+          {shareOpen && <SharePanel taskId={task.id} anchorRef={shareAnchorRef} onClose={() => setShareOpen(false)} />}
+        </div>
         <button type="button" className="icon-btn danger page-delete" aria-label="删除" onClick={onDelete}>
           <TrashIcon />
         </button>

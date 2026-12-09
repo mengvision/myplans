@@ -12,18 +12,19 @@ import { typoraMarks } from './typoraMarks'
 type PageEditorProps = {
   initial: string
   placeholder?: string
-  onMarkdown: (markdown: string) => void
+  onMarkdown?: (markdown: string) => void
+  readOnly?: boolean
 }
 
-export function PageEditor({ initial, placeholder, onMarkdown }: PageEditorProps) {
+export function PageEditor({ initial, placeholder, onMarkdown, readOnly = false }: PageEditorProps) {
   return (
     <MilkdownProvider>
-      <CrepeBody initial={initial} placeholder={placeholder} onMarkdown={onMarkdown} />
+      <CrepeBody initial={initial} placeholder={placeholder} onMarkdown={onMarkdown} readOnly={readOnly} />
     </MilkdownProvider>
   )
 }
 
-function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
+function CrepeBody({ initial, placeholder, onMarkdown, readOnly = false }: PageEditorProps) {
   const initialRef = useRef(initial)
   const notify = useRef(onMarkdown)
   const crepeRef = useRef<Crepe | null>(null)
@@ -43,6 +44,7 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
   }
 
   useEditor((root) => {
+    const locked = readOnly
     const crepe = new Crepe({
       root,
       defaultValue: initialRef.current,
@@ -50,28 +52,41 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
         [Crepe.Feature.ListItem]: false,
         [Crepe.Feature.ImageBlock]: false,
         [Crepe.Feature.Table]: false,
+        ...(locked
+          ? {
+              [Crepe.Feature.BlockEdit]: false,
+              [Crepe.Feature.Placeholder]: false,
+              [Crepe.Feature.Toolbar]: false,
+              [Crepe.Feature.LinkTooltip]: false,
+            }
+          : {}),
       },
-      featureConfigs: {
-        [Crepe.Feature.Placeholder]: {
-          text: placeholder ?? '输入 / 补上 Markdown 符号',
-        },
-        [Crepe.Feature.BlockEdit]: {
-          textGroup: null,
-          listGroup: null,
-          advancedGroup: null,
-          blockHandle: { shouldShow: () => false },
-          buildMenu: markdownSlash,
-        },
-      },
+      featureConfigs: locked
+        ? {}
+        : {
+            [Crepe.Feature.Placeholder]: {
+              text: placeholder ?? '输入 / 补上 Markdown 符号',
+            },
+            [Crepe.Feature.BlockEdit]: {
+              textGroup: null,
+              listGroup: null,
+              advancedGroup: null,
+              blockHandle: { shouldShow: () => false },
+              buildMenu: markdownSlash,
+            },
+          },
     })
     crepe.editor.use(typoraMarks)
+    if (locked) crepe.setReadonly(true)
     crepeRef.current = crepe
-    crepe.on((api) => {
-      api.markdownUpdated((_ctx, markdown, prev) => {
-        if (markdown === prev) return
-        notify.current(markdown)
+    if (!locked) {
+      crepe.on((api) => {
+        api.markdownUpdated((_ctx, markdown, prev) => {
+          if (markdown === prev) return
+          notify.current?.(markdown)
+        })
       })
-    })
+    }
     return crepe
   }, [])
 
@@ -102,7 +117,7 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
     setSource(false)
   }
 
-  const toggle = (
+  const toggle = readOnly ? null : (
     <button
       type="button"
       className={source ? 'source-toggle on' : 'source-toggle'}
@@ -116,7 +131,7 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
   )
 
   return (
-    <div ref={rememberHost} className={source ? 'typora-shell is-source' : 'typora-shell'}>
+    <div ref={rememberHost} className={source ? 'typora-shell is-source' : readOnly ? 'typora-shell is-readonly' : 'typora-shell'}>
       <Milkdown />
       {source && (
         <textarea
@@ -127,11 +142,11 @@ function CrepeBody({ initial, placeholder, onMarkdown }: PageEditorProps) {
           value={sourceText}
           onChange={(event) => {
             setSourceText(event.target.value)
-            notify.current(event.target.value)
+            notify.current?.(event.target.value)
           }}
         />
       )}
-      {host ? createPortal(toggle, host) : toggle}
+      {toggle ? (host ? createPortal(toggle, host) : toggle) : null}
       {host ? createPortal(<OutlineRail root={host} source={source} />, host) : null}
     </div>
   )

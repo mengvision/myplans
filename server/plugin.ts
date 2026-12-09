@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
+import { handleAuth, requireAccess } from './auth.ts'
+import { handleShare } from './shares.ts'
 
 type Next = (error?: unknown) => void
 type StoreModule = typeof import('./store.ts')
@@ -23,7 +25,15 @@ export function tasksApi(): Plugin {
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, next: Next) {
+    if (await handleAuth(req, res)) return
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+    const ownerApi =
+      pathname === '/api/tasks' ||
+      pathname === '/api/groups' ||
+      pathname === '/api/categories' ||
+      pathname.startsWith('/api/shares')
+    if (ownerApi && !requireAccess(req, res)) return
+    if (await handleShare(req, res)) return
     if (pathname !== '/api/tasks' && pathname !== '/api/groups' && pathname !== '/api/categories') {
       next()
       return

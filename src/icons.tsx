@@ -78,6 +78,16 @@ export function SearchIcon({ size }: IconProps) {
   )
 }
 
+export function ShareIcon({ size }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="M14 5h5v5" />
+      <path d="M19 5l-8 8" />
+      <path d="M16 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1h5" />
+    </Icon>
+  )
+}
+
 export function BackIcon({ size }: IconProps) {
   return (
     <Icon size={size}>

@@ -1,3 +1,4 @@
+import { randomBytes, randomInt } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -37,6 +38,14 @@ export type StoredCategory = {
   name: string
 }
 
+export type StoredShare = {
+  taskId: string
+  token: string
+  code: string
+  enabled: boolean
+  updatedAt: number
+}
+
 const DEFAULT_GROUPS: StoredGroup[] = [
   { id: 'plan', name: '计划', color: '#7a756c' },
   { id: 'doing', name: '进行中', color: '#52667a' },
@@ -62,6 +71,22 @@ type TaskStore = {
   replaceAll(tasks: StoredTask[]): void
   replaceGroups(groups: StoredGroup[]): void
   replaceCategories(categories: StoredCategory[]): void
+  secret(): string
+  getOwner(): { username: string; passwordHash: string } | null
+  createOwner(username: string, passwordHash: string): boolean
+  replaceOwnerPassword(passwordHash: string): void
+  clearAuth(): void
+  insertSession(session: { id: string; tokenHash: string; createdAt: number; expiresAt: number; userAgent: string }): void
+  takeSession(tokenHash: string): { id: string; expiresAt: number } | null
+  rememberSpent(tokenHash: string): void
+  isSpent(tokenHash: string): boolean
+  revokeSessions(): void
+  purgeSpent(before: number): void
+  getShare(taskId: string): StoredShare | null
+  getShareByToken(token: string): { share: StoredShare; task: StoredTask } | null
+  enableShare(taskId: string): StoredShare
+  disableShare(taskId: string): void
+  rotateShareCode(taskId: string): StoredShare | null
 }
 
 let store: TaskStore | null = null
@@ -143,6 +168,30 @@ function createStore(file: string): TaskStore {
       name TEXT NOT NULL,
       position INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS shares (
+      task_id TEXT PRIMARY KEY,
+      token TEXT NOT NULL UNIQUE,
+      code TEXT NOT NULL,
+      enabled INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS owner (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      username TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS spent_refreshes (
+      token_hash TEXT PRIMARY KEY,
+      seen_at INTEGER NOT NULL
+    );
   `)
 
   const columns = db.prepare('PRAGMA table_info(tasks)').all()
@@ -169,6 +218,38 @@ function createStore(file: string): TaskStore {
   const insertGroup = db.prepare(`INSERT INTO groups (id, name, color, position) VALUES (?, ?, ?, ?)`)
   const readCategories = db.prepare(`SELECT id, name FROM categories ORDER BY position ASC, id ASC`)
   const insertCategory = db.prepare(`INSERT INTO categories (id, name, position) VALUES (?, ?, ?)`)
+  const readShare = db.prepare(`SELECT task_id, token, code, enabled, updated_at FROM shares WHERE task_id = ?`)
+  const readShareByToken = db.prepare(
+    `SELECT s.task_id, s.token, s.code, s.enabled, s.updated_at,
+            t.id, t.title, t.status, t.due, t.tags, t.body, t.category
+     FROM shares s
+     JOIN tasks t ON t.id = s.task_id
+     WHERE s.token = ?`,
+  )
+  const insertShare = db.prepare(
+    `INSERT INTO shares (task_id, token, code, enabled, updated_at) VALUES (?, ?, ?, 1, ?)`,
+  )
+  const enableExistingShare = db.prepare(`UPDATE shares SET enabled = 1 WHERE task_id = ?`)
+  const disableExistingShare = db.prepare(`UPDATE shares SET enabled = 0, updated_at = ? WHERE task_id = ?`)
+  const rotateShare = db.prepare(`UPDATE shares SET code = ?, updated_at = ? WHERE task_id = ?`)
+  const writeSecret = db.prepare(
+    `INSERT INTO meta (key, value) VALUES ('share_secret', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  )
+  const readOwner = db.prepare(`SELECT username, password_hash FROM owner WHERE id = 1`)
+  const insertOwner = db.prepare(`INSERT INTO owner (id, username, password_hash, created_at) VALUES (1, ?, ?, ?)`)
+  const updateOwnerPassword = db.prepare(`UPDATE owner SET password_hash = ? WHERE id = 1`)
+  const insertSessionRow = db.prepare(
+    `INSERT INTO sessions (id, token_hash, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?, ?)`,
+  )
+  const readSession = db.prepare(`SELECT id, expires_at FROM sessions WHERE token_hash = ?`)
+  const deleteSession = db.prepare(`DELETE FROM sessions WHERE token_hash = ?`)
+  const insertSpent = db.prepare(
+    `INSERT INTO spent_refreshes (token_hash, seen_at) VALUES (?, ?)
+     ON CONFLICT(token_hash) DO NOTHING`,
+  )
+  const readSpent = db.prepare(`SELECT token_hash FROM spent_refreshes WHERE token_hash = ?`)
+  const purgeSpentRows = db.prepare(`DELETE FROM spent_refreshes WHERE seen_at < ?`)
   const categoryCount = db.prepare(`SELECT COUNT(*) AS count FROM categories`).get() as { count: number | bigint }
   if (Number(categoryCount.count) === 0) {
     DEFAULT_CATEGORIES.forEach((category, position) => {
@@ -213,6 +294,7 @@ function createStore(file: string): TaskStore {
           )
         })
         writeMeta.run()
+        db.exec(`DELETE FROM shares WHERE task_id NOT IN (SELECT id FROM tasks)`)
         db.exec('COMMIT')
       } catch (error) {
         db.exec('ROLLBACK')
@@ -245,6 +327,98 @@ function createStore(file: string): TaskStore {
         throw error
       }
     },
+    secret() {
+      const existing = readMeta.get('share_secret') as { value?: unknown } | undefined
+      if (typeof existing?.value === 'string' && /^[0-9a-f]{64}$/.test(existing.value)) return existing.value
+      const value = randomBytes(32).toString('hex')
+      writeSecret.run(value)
+      return value
+    },
+    getOwner() {
+      const row = readOwner.get() as { username?: unknown; password_hash?: unknown } | undefined
+      if (typeof row?.username !== 'string' || typeof row.password_hash !== 'string') return null
+      return { username: row.username, passwordHash: row.password_hash }
+    },
+    createOwner(username, passwordHash) {
+      try {
+        insertOwner.run(username, passwordHash, Date.now())
+        return true
+      } catch {
+        return false
+      }
+    },
+    replaceOwnerPassword(passwordHash) {
+      updateOwnerPassword.run(passwordHash)
+    },
+    clearAuth() {
+      db.exec('DELETE FROM owner')
+      db.exec('DELETE FROM sessions')
+      db.exec('DELETE FROM spent_refreshes')
+    },
+    insertSession(session) {
+      insertSessionRow.run(session.id, session.tokenHash, session.createdAt, session.expiresAt, session.userAgent)
+    },
+    takeSession(tokenHash) {
+      const row = readSession.get(tokenHash) as { id?: unknown; expires_at?: unknown } | undefined
+      if (!row) return null
+      deleteSession.run(tokenHash)
+      if (typeof row.id !== 'string' || typeof row.expires_at !== 'number' && typeof row.expires_at !== 'bigint') return null
+      const expiresAt = Number(row.expires_at)
+      if (expiresAt <= Date.now()) return null
+      return { id: row.id, expiresAt }
+    },
+    rememberSpent(tokenHash) {
+      insertSpent.run(tokenHash, Date.now())
+    },
+    isSpent(tokenHash) {
+      return Boolean(readSpent.get(tokenHash))
+    },
+    revokeSessions() {
+      db.exec('DELETE FROM sessions')
+    },
+    purgeSpent(before) {
+      purgeSpentRows.run(before)
+    },
+    getShare(taskId) {
+      const row = readShare.get(taskId) as Record<string, unknown> | undefined
+      return row ? rowToShare(row) : null
+    },
+    getShareByToken(token) {
+      const row = readShareByToken.get(token) as Record<string, unknown> | undefined
+      if (!row) return null
+      const share = rowToShare(row)
+      if (!share.enabled) return null
+      const task = rowToTask(row)
+      if (task.category === 'log') return null
+      return { share, task }
+    },
+    enableShare(taskId) {
+      const current = readShare.get(taskId) as Record<string, unknown> | undefined
+      if (current) {
+        enableExistingShare.run(taskId)
+        return { ...rowToShare(current), enabled: true }
+      }
+      const share: StoredShare = {
+        taskId,
+        token: randomBytes(16).toString('base64url'),
+        code: createShareCode(),
+        enabled: true,
+        updatedAt: Date.now(),
+      }
+      insertShare.run(share.taskId, share.token, share.code, share.updatedAt)
+      return share
+    },
+    disableShare(taskId) {
+      disableExistingShare.run(Date.now(), taskId)
+    },
+    rotateShareCode(taskId) {
+      const current = readShare.get(taskId) as Record<string, unknown> | undefined
+      if (!current) return null
+      const code = createShareCode()
+      const updatedAt = Date.now()
+      rotateShare.run(code, updatedAt, taskId)
+      return { ...rowToShare(current), code, updatedAt }
+    },
   }
 }
 
@@ -265,6 +439,24 @@ function parseTask(value: unknown): StoredTask {
     due,
     tags: stringList(tags),
     body,
+  }
+}
+
+const SHARE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+function createShareCode(): string {
+  let raw = ''
+  for (let index = 0; index < 8; index += 1) raw += SHARE_CODE_ALPHABET[randomInt(SHARE_CODE_ALPHABET.length)]
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`
+}
+
+function rowToShare(row: Record<string, unknown>): StoredShare {
+  return {
+    taskId: text(row.task_id),
+    token: text(row.token),
+    code: text(row.code),
+    enabled: Number(row.enabled) === 1,
+    updatedAt: Number(row.updated_at),
   }
 }
 

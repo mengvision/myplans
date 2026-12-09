@@ -5,9 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "node --experimental-sqlite ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173",
+    "dev:lan": "node --experimental-sqlite ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port 5173",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "node --experimental-sqlite ./node_modules/vite/bin/vite.js preview"
+    "preview": "node --experimental-sqlite ./node_modules/vite/bin/vite.js preview",
+    "reset-auth": "node --experimental-sqlite --experimental-strip-types ./server/reset-auth.ts"
   },
   "dependencies": {
     "@milkdown/crepe": "^7.23.0",

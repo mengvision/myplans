@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AccountMenu } from './components/AccountMenu'
 import { BoardView } from './components/BoardView'
 import { CategoryChoices } from './components/CategoryChoices'
 import { LogPage } from './components/LogPage'
@@ -405,6 +406,7 @@ export default function App() {
                       <a href="#plans">项目计划</a>
                       <a href="#notes">感想</a>
                     </nav>
+                    <AccountMenu tone="ink" />
                   </div>
                 ) : (
                 <div className="night-banner">
@@ -429,6 +431,7 @@ export default function App() {
                         Daily
                       </a>
                     </nav>
+                    <AccountMenu tone="light" />
                   </h1>
                 </div>
                 )}
