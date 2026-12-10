@@ -2,24 +2,55 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { shikiTheme, useCodeStyle } from '../codeStyle'
 import { markdownHeadings, type MarkdownHeading } from '../domain'
 import { highlightLog, type LineToken } from '../logHighlight'
+import {
+  clampPoint,
+  collectMatches,
+  copyLines,
+  cursorsAtLineEnds,
+  dedupeSels,
+  deleteAtSels,
+  deleteLines,
+  formatDocument,
+  indentLines,
+  insertAtSels,
+  insertBlank,
+  moveLines,
+  orderPoints,
+  pointAt,
+  replaceAllMatches,
+  replaceOnce,
+  samePoint,
+  selectAllOccurrences,
+  selectNext,
+  selectionsFromMatches,
+  toggleComments,
+  type Match,
+  type Point,
+  type Sel,
+} from '../sourceEdit'
+
+type SourceDoc = { id: string; title: string; body: string }
 
 type LogPageProps = {
   body: string
   onChange: (body: string) => void
+  library?: SourceDoc[]
+  onOpenDoc?: (id: string) => void
+  onReplaceDoc?: (id: string, body: string) => void
 }
 
-type Match = { start: number; end: number; line: number }
-type Point = { line: number; column: number }
-type Snap = { body: string; cursor: Point }
+type Snap = { body: string; cursor: Point; anchor: Point | null; carets: Sel[] }
+
+const emptyLibrary: SourceDoc[] = []
 
 const LINE = 24
 const OVERSCAN = 12
 
-export function LogPage({ body, onChange }: LogPageProps) {
+export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onReplaceDoc }: LogPageProps) {
   const frameRef = useRef<HTMLDivElement>(null)
   const imeRef = useRef<HTMLTextAreaElement>(null)
-  const caretRef = useRef<HTMLDivElement>(null)
   const findRef = useRef<HTMLInputElement>(null)
+  const replaceRef = useRef<HTMLInputElement>(null)
   const crumbsRef = useRef<HTMLElement>(null)
   const goal = useRef(0)
   const previewJumpSeq = useRef(0)
@@ -29,6 +60,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
   const [imeOpen, setImeOpen] = useState(false)
   const undoStack = useRef<Snap[]>([])
   const redoStack = useRef<Snap[]>([])
+  const cursorPast = useRef<Sel[][]>([])
   const [saved] = useState(readPlace)
   const openedAtEnd = useRef(saved == null)
   const sourceReady = useRef(false)
@@ -41,6 +73,12 @@ export function LogPage({ body, onChange }: LogPageProps) {
   const saveTimer = useRef(0)
   const [cursor, setCursor] = useState<Point>({ line: saved ? Math.min(saved.line, endLine) : endLine, column: 0 })
   const [anchor, setAnchor] = useState<Point | null>(null)
+  const [carets, setCarets] = useState<Sel[]>([])
+  const [wrap, setWrap] = useState(readWrap)
+  const [unitPx, setUnitPx] = useState(7.5)
+  const [replaceOn, setReplaceOn] = useState(false)
+  const [replacement, setReplacement] = useState('')
+  const [findAll, setFindAll] = useState(false)
   const [focused, setFocused] = useState(false)
   const [preview, setPreview] = useState(saved?.mode === 'preview')
   const [previewStart, setPreviewStart] = useState(() => saved?.preview ?? 0)
@@ -61,6 +99,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
   const [scrollLeft, setScrollLeft] = useState(() => saved?.sourceLeft ?? 0)
   const [viewHeight, setViewHeight] = useState(640)
   const [columns, setColumns] = useState(160)
+  const shownColumns = wrap ? columns : 1_000_000
   const headings = markdownHeadings(sourceText)
   const path = headingPath(headings, cursor.line)
   const found = useMemo(() => collectMatches(sourceText, query, regex, sensitive), [sourceText, query, regex, sensitive])
@@ -68,10 +107,43 @@ export function LogPage({ body, onChange }: LogPageProps) {
   const codeStyle = useCodeStyle()
   const [colors, setColors] = useState<LineToken[][]>([])
   const gutter = Math.max(3, String(lines.length).length) * 10 + 20
-  const layout = useMemo(() => layoutLines(lines, columns), [lines, columns])
+  const layout = useMemo(() => layoutLines(lines, shownColumns), [lines, shownColumns])
+  const caretPoints = useMemo(() => [...carets.map((sel) => sel.head), cursor], [carets, cursor])
+  const docHits = useMemo(() => {
+    if (!findAll || !query) return []
+    const hits: { id: string; title: string; count: number }[] = []
+    for (const doc of library) {
+      const foundDoc = collectMatches(doc.body, query, regex, sensitive)
+      if (!foundDoc.invalid && foundDoc.matches.length > 0) hits.push({ id: doc.id, title: doc.title || '未命名', count: foundDoc.matches.length })
+    }
+    return hits
+  }, [findAll, library, query, regex, sensitive])
+  const sheetWidth = useMemo(() => {
+    if (wrap) return undefined
+    let max = 0
+    for (const line of lines) {
+      let used = 0
+      for (let index = 0; index < line.length; ) {
+        const piece = unitWidth(line, index, used)
+        used += piece.width
+        index += piece.size
+      }
+      if (used > max) max = used
+    }
+    return gutter + CELL_PAD + max * unitPx + 48
+  }, [gutter, lines, unitPx, wrap])
   const start = lines.length === 0 ? 0 : Math.max(0, lineAt(layout.tops, scrollTop) - OVERSCAN)
   const end = Math.min(lines.length, visibleEnd(layout.tops, start, scrollTop + viewHeight) + OVERSCAN)
   const selection = useMemo(() => selectionSpan(anchor, cursor), [anchor, cursor])
+  const spans = useMemo(() => {
+    const all: { start: Point; end: Point }[] = []
+    for (const sel of carets) {
+      const [start, end] = orderPoints(sel.anchor, sel.head)
+      if (!samePoint(start, end)) all.push({ start, end })
+    }
+    if (selection) all.push(selection)
+    return all
+  }, [carets, selection])
 
   useEffect(() => {
     let alive = true
@@ -100,7 +172,8 @@ export function LogPage({ body, onChange }: LogPageProps) {
     const measure = () => {
       setViewHeight(frame.clientHeight || 640)
       const next = wrapColumns(frame, gutter)
-      setColumns((current) => (current === next ? current : next))
+      setUnitPx((current) => (current === next.unit ? current : next.unit))
+      setColumns((current) => (current === next.columns ? current : next.columns))
     }
     const observer = new ResizeObserver(measure)
     observer.observe(frame)
@@ -116,8 +189,9 @@ export function LogPage({ body, onChange }: LogPageProps) {
     const frame = frameRef.current
     if (!frame) return
     const measured = wrapColumns(frame, gutter)
-    if (measured !== columns) {
-      setColumns(measured)
+    if (measured.unit !== unitPx) setUnitPx(measured.unit)
+    if (measured.columns !== columns) {
+      setColumns(measured.columns)
       return
     }
     if (sourceReady.current) return
@@ -133,7 +207,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
     sourceReady.current = true
     markSourceEdge(frame)
     imeRef.current?.focus({ preventScroll: true })
-  }, [preview, columns, gutter])
+  }, [preview, columns, gutter, unitPx])
 
   useLayoutEffect(() => {
     if (preview) return
@@ -149,7 +223,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
       rememberSoon()
       return
     }
-    const y = (layout.tops[cursor.line] ?? 0) + rowIndex(lines[cursor.line] ?? '', cursor.column, columns) * LINE
+    const y = (layout.tops[cursor.line] ?? 0) + rowIndex(lines[cursor.line] ?? '', cursor.column, shownColumns) * LINE
     const view = frame.clientHeight
     let next = frame.scrollTop
     if (y < next) next = Math.max(0, y - view / 3)
@@ -158,22 +232,27 @@ export function LogPage({ body, onChange }: LogPageProps) {
       frame.scrollTop = next
       setScrollTop(frame.scrollTop)
     }
-  }, [cursor, preview, body, columns])
+  }, [cursor, preview, body, shownColumns])
 
   useLayoutEffect(() => {
     if (preview) return
     const frame = frameRef.current
     if (!frame) return
-    const text = lines[cursor.line] ?? ''
-    const fallbackY = (layout.tops[cursor.line] ?? 0) + rowIndex(text, cursor.column, columns) * LINE
-    const cell = frame.querySelector(`[data-line="${cursor.line}"] .log-cell`)
     const sheet = frame.querySelector('.log-sheet')
-    const box = cell instanceof HTMLElement && sheet instanceof HTMLElement ? caretBox(cell, cursor.column, sheet) : null
-    const x = box?.x ?? gutter + CELL_PAD
-    const y = box?.y ?? fallbackY
-    if (caretRef.current) caretRef.current.style.transform = `translate(${x}px, ${y}px)`
-    if (imeRef.current && !composing.current) imeRef.current.style.transform = `translate(${x}px, ${y}px)`
-  }, [cursor, preview, body, gutter, focused, start, columns])
+    const nodes = frame.querySelectorAll<HTMLElement>('[data-caret]')
+    caretPoints.forEach((point, index) => {
+      const node = nodes[index]
+      if (!node) return
+      const text = lines[point.line] ?? ''
+      const fallbackY = (layout.tops[point.line] ?? 0) + rowIndex(text, point.column, shownColumns) * LINE
+      const cell = frame.querySelector(`[data-line="${point.line}"] .log-cell`)
+      const box = cell instanceof HTMLElement && sheet instanceof HTMLElement ? caretBox(cell, point.column, sheet) : null
+      const x = box?.x ?? gutter + CELL_PAD + visualColumn(text, point.column, shownColumns) * unitPx
+      const y = box?.y ?? fallbackY
+      node.style.transform = `translate(${x}px, ${y}px)`
+      if (index === caretPoints.length - 1 && imeRef.current && !composing.current) imeRef.current.style.transform = `translate(${x}px, ${y}px)`
+    })
+  }, [caretPoints, preview, body, gutter, focused, start, shownColumns, unitPx, layout])
 
   useEffect(() => {
     if (openLine == null) return
@@ -188,13 +267,40 @@ export function LogPage({ body, onChange }: LogPageProps) {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
-        const target = event.target
-        if (target instanceof HTMLElement && target.closest('.log-find')) return
-        event.preventDefault()
-        findRef.current?.focus()
-        findRef.current?.select()
+      const command = event.ctrlKey || event.metaKey
+      if (!command || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key !== 'f' && key !== 'h') return
+      const target = event.target
+      const inFind = target instanceof HTMLElement && Boolean(target.closest('.log-find, .log-global'))
+      const focusFind = () => {
+        window.requestAnimationFrame(() => {
+          findRef.current?.focus()
+          findRef.current?.select()
+        })
       }
+      if (key === 'f' && !event.shiftKey) {
+        event.preventDefault()
+        setFindAll(false)
+        setReplaceOn(false)
+        focusFind()
+        return
+      }
+      if (target instanceof HTMLElement && target.closest('input, textarea') && !inFind && !target.classList.contains('log-ime')) return
+      event.preventDefault()
+      if (key === 'h') {
+        setReplaceOn(true)
+        setFindAll(event.shiftKey)
+        window.requestAnimationFrame(() => {
+          const node = replaceRef.current ?? findRef.current
+          node?.focus()
+          node?.select()
+        })
+        return
+      }
+      setFindAll(true)
+      setReplaceOn(false)
+      focusFind()
     }
     function onLeave() {
       window.clearTimeout(saveTimer.current)
@@ -217,7 +323,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
   function reveal(line: number, column = 0) {
     const frame = frameRef.current
     if (!frame) return
-    const top = (layout.tops[line] ?? line * LINE) + rowIndex(lines[line] ?? '', column, columns) * LINE
+    const top = (layout.tops[line] ?? line * LINE) + rowIndex(lines[line] ?? '', column, shownColumns) * LINE
     const view = frame.clientHeight || viewHeight
     let next = frame.scrollTop
     if (top < next || top + LINE > next + view) next = Math.max(0, top - view / 3)
@@ -225,38 +331,55 @@ export function LogPage({ body, onChange }: LogPageProps) {
     setScrollTop(frame.scrollTop)
   }
 
-  function commit(next: string, caret: Point) {
+  function currentSels(): Sel[] {
+    return [...carets, { anchor: anchor ?? cursor, head: cursor, goal: goal.current }]
+  }
+
+  function commitSels(next: string, sels: Sel[]) {
+    const host = next.split('\n')
+    const clamped = (sels.length ? sels : [{ anchor: { line: 0, column: 0 }, head: { line: 0, column: 0 } }]).map((sel) => ({
+      anchor: clampPoint(sel.anchor, host),
+      head: clampPoint(sel.head, host),
+    }))
+    const primary = clamped[clamped.length - 1]
     if (next !== body) {
-      undoStack.current.push({ body, cursor })
+      undoStack.current.push({ body, cursor, anchor, carets })
       if (undoStack.current.length > 200) undoStack.current.shift()
       redoStack.current = []
+      cursorPast.current = []
       onChange(next)
     }
-    setAnchor(null)
-    setCursor(caret)
-    const host = next === body ? lines : next.split('\n')
-    goal.current = visualColumn(host[caret.line] ?? '', caret.column, columns)
+    setCarets(clamped.slice(0, -1))
+    setAnchor(samePoint(primary.anchor, primary.head) ? null : primary.anchor)
+    setCursor(primary.head)
+    goal.current = visualColumn(host[primary.head.line] ?? '', primary.head.column, shownColumns)
+  }
+
+  function commit(next: string, caret: Point) {
+    commitSels(next, [{ anchor: caret, head: caret }])
   }
 
   function undo() {
     const snap = undoStack.current.pop()
     if (!snap) return
-    redoStack.current.push({ body, cursor })
-    setAnchor(null)
+    redoStack.current.push({ body, cursor, anchor, carets })
+    setCarets(snap.carets ?? [])
+    setAnchor(snap.anchor ?? null)
     setCursor(snap.cursor)
     const restored = snap.body.split('\n')
-    goal.current = visualColumn(restored[snap.cursor.line] ?? '', snap.cursor.column, columns)
+    goal.current = visualColumn(restored[snap.cursor.line] ?? '', snap.cursor.column, shownColumns)
     onChange(snap.body)
   }
 
   function redo() {
     const snap = redoStack.current.pop()
     if (!snap) return
-    undoStack.current.push({ body, cursor })
-    setAnchor(null)
+    undoStack.current.push({ body, cursor, anchor, carets })
+    setCarets(snap.carets ?? [])
+    setAnchor(snap.anchor ?? null)
     setCursor(snap.cursor)
     const restored = snap.body.split('\n')
-    goal.current = visualColumn(restored[snap.cursor.line] ?? '', snap.cursor.column, columns)
+    goal.current = visualColumn(restored[snap.cursor.line] ?? '', snap.cursor.column, shownColumns)
     onChange(snap.body)
   }
 
@@ -266,40 +389,23 @@ export function LogPage({ body, onChange }: LogPageProps) {
   }
 
   function insertText(text: string) {
-    const range = selectedRange()
-    const start = range ? range[0] : cursor
-    const finish = range ? range[1] : cursor
-    const edited = spliceLines(lines, start, finish, text)
-    commit(edited.text, edited.caret)
+    const edited = insertAtSels(lines, currentSels(), text)
+    commitSels(edited.lines.join('\n'), edited.sels)
   }
 
   function erase(backward: boolean) {
-    const range = selectedRange()
-    if (range) {
-      const edited = spliceLines(lines, range[0], range[1], '')
-      commit(edited.text, edited.caret)
-      return
-    }
-    if (backward) {
-      if (cursor.column === 0 && cursor.line === 0) return
-      const start = cursor.column === 0 ? { line: cursor.line - 1, column: lines[cursor.line - 1]?.length ?? 0 } : { line: cursor.line, column: cursor.column - 1 }
-      const edited = spliceLines(lines, start, cursor, '')
-      commit(edited.text, edited.caret)
-      return
-    }
-    const line = lines[cursor.line] ?? ''
-    if (cursor.column >= line.length && cursor.line >= lines.length - 1) return
-    const finish = cursor.column >= line.length ? { line: cursor.line + 1, column: 0 } : { line: cursor.line, column: cursor.column + 1 }
-    const edited = spliceLines(lines, cursor, finish, '')
-    commit(edited.text, edited.caret)
+    const edited = deleteAtSels(lines, currentSels(), backward)
+    if (!edited) return
+    commitSels(edited.lines.join('\n'), edited.sels)
   }
 
   function moveTo(point: Point, shift: boolean, keepGoal = false) {
     const next = clampPoint(point, lines)
+    setCarets([])
     if (shift) setAnchor((current) => current ?? cursor)
     else setAnchor(null)
     setCursor(next)
-    if (!keepGoal) goal.current = visualColumn(lines[next.line] ?? '', next.column, columns)
+    if (!keepGoal) goal.current = visualColumn(lines[next.line] ?? '', next.column, shownColumns)
     reveal(next.line, next.column)
   }
 
@@ -308,9 +414,9 @@ export function LogPage({ body, onChange }: LogPageProps) {
     const step = delta < 0 ? -1 : 1
     let left = Math.abs(delta)
     let line = cursor.line
-    let row = rowIndex(lines[line] ?? '', cursor.column, columns)
+    let row = rowIndex(lines[line] ?? '', cursor.column, shownColumns)
     while (left > 0) {
-      const count = rowStarts(lines[line] ?? '', columns).length
+      const count = rowStarts(lines[line] ?? '', shownColumns).length
       if (step > 0 && row + 1 < count) {
         row += 1
         left -= 1
@@ -324,10 +430,10 @@ export function LogPage({ body, onChange }: LogPageProps) {
       const nextLine = line + step
       if (nextLine < 0 || nextLine >= lines.length) break
       line = nextLine
-      row = step > 0 ? 0 : rowStarts(lines[line] ?? '', columns).length - 1
+      row = step > 0 ? 0 : rowStarts(lines[line] ?? '', shownColumns).length - 1
       left -= 1
     }
-    moveTo({ line, column: columnOnRow(lines[line] ?? '', row, goal.current, columns) }, shift, true)
+    moveTo({ line, column: columnOnRow(lines[line] ?? '', row, goal.current, shownColumns) }, shift, true)
   }
 
   function pointFromEvent(event: { clientX: number; clientY: number }): Point {
@@ -339,7 +445,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
     const cell = frame.querySelector(`[data-line="${line}"] .log-cell`)
     if (!(cell instanceof HTMLElement)) {
       const row = Math.max(0, Math.floor((y - (layout.tops[line] ?? 0)) / LINE))
-      return { line, column: columnOnRow(lines[line] ?? '', row, 10_000, columns) }
+      return { line, column: columnOnRow(lines[line] ?? '', row, 10_000, shownColumns) }
     }
     return { line, column: columnAt(cell, event.clientX, event.clientY) }
   }
@@ -375,6 +481,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
   function jump(line: number) {
     setOpenLine(null)
     const next = Math.max(0, Math.min(lines.length - 1, line))
+    setCarets([])
     setAnchor(null)
     setCursor({ line: next, column: 0 })
     goal.current = 0
@@ -390,11 +497,12 @@ export function LogPage({ body, onChange }: LogPageProps) {
     const base = sourceText.replace(/\s+$/, '')
     const next = base ? `${base}\n${heading}\n` : `${heading}\n`
     const line = next.split('\n').length - 2
-    undoStack.current.push({ body, cursor })
+    undoStack.current.push({ body, cursor, anchor, carets })
     redoStack.current = []
+    setCarets([])
     setAnchor(null)
     setCursor({ line, column: heading.length })
-    goal.current = visualColumn(heading, heading.length, columns)
+    goal.current = visualColumn(heading, heading.length, shownColumns)
     onChange(next)
     requestAnimationFrame(() => reveal(line))
   }
@@ -409,9 +517,10 @@ export function LogPage({ body, onChange }: LogPageProps) {
     setOpenLine(null)
     const last = Math.max(0, lines.length - 1)
     const column = lines[last]?.length ?? 0
+    setCarets([])
     setAnchor(null)
     setCursor({ line: last, column })
-    goal.current = visualColumn(lines[last] ?? '', column, columns)
+    goal.current = visualColumn(lines[last] ?? '', column, shownColumns)
     if (preview) {
       setPreviewJump(null)
       previewEndSeq.current += 1
@@ -430,9 +539,10 @@ export function LogPage({ body, onChange }: LogPageProps) {
     const origin = offsets[match.line] ?? 0
     const line = Math.min(match.line, lines.length - 1)
     const column = Math.max(0, match.end - origin)
+    setCarets([])
     setAnchor({ line, column: Math.max(0, match.start - origin) })
     setCursor({ line, column })
-    goal.current = visualColumn(lines[line] ?? '', column, columns)
+    goal.current = visualColumn(lines[line] ?? '', column, shownColumns)
     reveal(line, column)
   }
 
@@ -452,10 +562,408 @@ export function LogPage({ body, onChange }: LogPageProps) {
     showFound(found.matches[next])
   }
 
+  function applySels(sels: Sel[]) {
+    const list = dedupeSels(sels)
+    const primary = list[list.length - 1] ?? { anchor: cursor, head: cursor }
+    const head = clampPoint(primary.head, lines)
+    const anchorPoint = clampPoint(primary.anchor, lines)
+    setCarets(list.slice(0, -1).map((sel) => ({ anchor: clampPoint(sel.anchor, lines), head: clampPoint(sel.head, lines), goal: sel.goal })))
+    setAnchor(samePoint(anchorPoint, head) ? null : anchorPoint)
+    setCursor(head)
+    goal.current = primary.goal ?? visualColumn(lines[head.line] ?? '', head.column, shownColumns)
+    reveal(head.line, head.column)
+  }
+
+  function pushCursorUndo() {
+    cursorPast.current.push(currentSels())
+    if (cursorPast.current.length > 64) cursorPast.current.shift()
+  }
+
+  function editLines(result: { lines: string[]; sels: Sel[] } | null) {
+    if (!result) return
+    commitSels(result.lines.join('\n'), result.sels)
+  }
+
+  function stepVisual(point: Point, delta: number, goalUnits: number): Point {
+    if (lines.length === 0 || delta === 0) return point
+    const step = delta < 0 ? -1 : 1
+    let left = Math.abs(delta)
+    let line = point.line
+    let row = rowIndex(lines[line] ?? '', point.column, shownColumns)
+    while (left > 0) {
+      const count = rowStarts(lines[line] ?? '', shownColumns).length
+      if (step > 0 && row + 1 < count) {
+        row += 1
+        left -= 1
+        continue
+      }
+      if (step < 0 && row > 0) {
+        row -= 1
+        left -= 1
+        continue
+      }
+      const nextLine = line + step
+      if (nextLine < 0 || nextLine >= lines.length) break
+      line = nextLine
+      row = step > 0 ? 0 : Math.max(0, rowStarts(lines[line] ?? '', shownColumns).length - 1)
+      left -= 1
+    }
+    return { line, column: columnOnRow(lines[line] ?? '', row, goalUnits, shownColumns) }
+  }
+
+  function moveCaret(sel: Sel, dir: -1 | 1, shift: boolean, command: boolean): Sel {
+    const line = lines[sel.head.line] ?? ''
+    let column = sel.head.column + dir
+    let lineNo = sel.head.line
+    if (command) column = dir < 0 ? skipWord(line, sel.head.column, -1) : skipWord(line, sel.head.column, 1)
+    if (column < 0 && lineNo > 0) {
+      lineNo -= 1
+      column = lines[lineNo]?.length ?? 0
+    } else if (column > line.length && lineNo < lines.length - 1 && !command) {
+      lineNo += 1
+      column = 0
+    }
+    const head = clampPoint({ line: lineNo, column }, lines)
+    return { anchor: shift ? sel.anchor : head, head, goal: visualColumn(lines[head.line] ?? '', head.column, shownColumns) }
+  }
+
+  function moveCaretVertical(sel: Sel, delta: number, shift: boolean): Sel {
+    const goalUnits = sel.goal ?? visualColumn(lines[sel.head.line] ?? '', sel.head.column, shownColumns)
+    const head = stepVisual(sel.head, delta, goalUnits)
+    return { anchor: shift ? sel.anchor : head, head, goal: goalUnits }
+  }
+
+  function addCursorVertical(dir: -1 | 1) {
+    const sels = currentSels()
+    const edge = sels.reduce((best, sel) => {
+      const cmp = sel.head.line - best.head.line || sel.head.column - best.head.column
+      if (dir < 0) return cmp < 0 ? sel : best
+      return cmp > 0 ? sel : best
+    })
+    const goalUnits = edge.goal ?? visualColumn(lines[edge.head.line] ?? '', edge.head.column, shownColumns)
+    const next = stepVisual(edge.head, dir, goalUnits)
+    if (samePoint(next, edge.head) || sels.some((sel) => samePoint(sel.head, next) && samePoint(sel.anchor, sel.head))) return
+    pushCursorUndo()
+    applySels([...sels, { anchor: next, head: next, goal: goalUnits }])
+  }
+
+  function selectMatches() {
+    if (!query || found.invalid || found.matches.length === 0) return
+    const sels = selectionsFromMatches(sourceText, found.matches)
+    if (sels.length === 0) return
+    pushCursorUndo()
+    applySels(sels)
+    imeRef.current?.focus({ preventScroll: true })
+  }
+
+  function replaceCurrent() {
+    if (!query || found.invalid || found.matches.length === 0) return
+    const match = found.matches[Math.min(active, found.matches.length - 1)]
+    if (!match) return
+    const edited = replaceOnce(sourceText, match.start, match.end, replacement, regex, query, sensitive)
+    const upcoming = collectMatches(edited.text, query, regex, sensitive)
+    const nextIndex = Math.min(active, Math.max(0, upcoming.matches.length - 1))
+    const hit = upcoming.matches[nextIndex]
+    setActive(hit ? nextIndex : 0)
+    if (hit) {
+      commitSels(edited.text, [{ anchor: pointAt(edited.text, hit.start), head: pointAt(edited.text, hit.end) }])
+      return
+    }
+    const caret = pointAt(edited.text, edited.caret)
+    commitSels(edited.text, [{ anchor: caret, head: caret }])
+  }
+
+  function replaceEvery() {
+    if (!query || found.invalid) return
+    const next = replaceAllMatches(sourceText, query, replacement, regex, sensitive)
+    if (next !== sourceText) commitSels(next, [{ anchor: cursor, head: cursor }])
+    if (!findAll) return
+    for (const doc of library) {
+      const replaced = replaceAllMatches(doc.body, query, replacement, regex, sensitive)
+      if (replaced !== doc.body) onReplaceDoc?.(doc.id, replaced)
+    }
+  }
+
+  function backToSearch() {
+    setReplaceOn(false)
+    window.requestAnimationFrame(() => {
+      findRef.current?.focus()
+      findRef.current?.select()
+    })
+  }
+
+  function closeGlobal() {
+    setFindAll(false)
+    setReplaceOn(false)
+    window.requestAnimationFrame(() => {
+      findRef.current?.focus()
+      findRef.current?.select()
+    })
+  }
+
+  function handleEditShortcut(event: {
+    key: string
+    code: string
+    shiftKey: boolean
+    altKey: boolean
+    ctrlKey: boolean
+    metaKey: boolean
+    preventDefault(): void
+    stopPropagation(): void
+    nativeEvent: { isComposing: boolean }
+  }): boolean {
+    if (composing.current || event.nativeEvent.isComposing) return false
+    const shift = event.shiftKey
+    const alt = event.altKey
+    const command = event.ctrlKey || event.metaKey
+    const lower = event.key.toLowerCase()
+    if (command && !alt && !shift && lower === 'u') {
+      event.preventDefault()
+      const prev = cursorPast.current.pop()
+      if (prev?.length) applySels(prev)
+      return true
+    }
+    if (command && !alt && !shift && lower === 'd') {
+      event.preventDefault()
+      pushCursorUndo()
+      const next = selectNext(sourceText, currentSels())
+      if (!next) cursorPast.current.pop()
+      else applySels(next)
+      return true
+    }
+    if (command && shift && !alt && lower === 'l') {
+      event.preventDefault()
+      pushCursorUndo()
+      const next = selectAllOccurrences(sourceText, currentSels())
+      if (!next) cursorPast.current.pop()
+      else applySels(next)
+      return true
+    }
+    if (command && shift && !alt && lower === 'k') {
+      event.preventDefault()
+      editLines(deleteLines(lines, currentSels()))
+      return true
+    }
+    if (lower === 'enter' && command && !alt) {
+      event.preventDefault()
+      editLines(insertBlank(lines, currentSels(), shift ? 'above' : 'below'))
+      return true
+    }
+    const indent = event.key === ']' || event.code === 'BracketRight' ? 1 : event.key === '[' || event.code === 'BracketLeft' ? -1 : 0
+    if (command && !alt && !shift && indent) {
+      event.preventDefault()
+      editLines(indentLines(lines, currentSels(), indent as -1 | 1))
+      return true
+    }
+    if (command && !alt && !shift && (event.key === '/' || event.code === 'Slash')) {
+      event.preventDefault()
+      editLines(toggleComments(lines, currentSels()))
+      return true
+    }
+    if (!command && alt && shift && lower === 'f') {
+      event.preventDefault()
+      const next = formatDocument(sourceText)
+      if (next !== sourceText) commitSels(next, currentSels())
+      return true
+    }
+    if (!command && !shift && alt && lower === 'z') {
+      event.preventDefault()
+      setWrap((current) => {
+        const next = !current
+        storeWrap(next)
+        return next
+      })
+      return true
+    }
+    if (!command && alt && shift && lower === 'i') {
+      event.preventDefault()
+      pushCursorUndo()
+      applySels(cursorsAtLineEnds(lines, currentSels()))
+      return true
+    }
+    if (alt && command && !shift && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault()
+      addCursorVertical(event.key === 'ArrowUp' ? -1 : 1)
+      return true
+    }
+    if (alt && !command && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault()
+      const dir = event.key === 'ArrowUp' ? -1 : 1
+      if (shift) editLines(copyLines(lines, currentSels(), dir))
+      else editLines(moveLines(lines, currentSels(), dir))
+      return true
+    }
+    if (alt && lower === 'enter') {
+      event.preventDefault()
+      selectMatches()
+      return true
+    }
+    if (event.key === 'Escape' && (carets.length > 0 || anchor)) {
+      event.preventDefault()
+      event.stopPropagation()
+      setCarets([])
+      setAnchor(null)
+      return true
+    }
+    if (event.key === 'Tab') {
+      const sels = currentSels()
+      const multiline = sels.some((sel) => orderPoints(sel.anchor, sel.head)[0].line !== orderPoints(sel.anchor, sel.head)[1].line)
+      if (multiline || carets.length > 0) {
+        event.preventDefault()
+        if (shift || multiline) editLines(indentLines(lines, sels, shift ? -1 : 1))
+        else insertText('\t')
+        return true
+      }
+    }
+    if (carets.length > 0 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'Home' || event.key === 'End' || event.key === 'PageUp' || event.key === 'PageDown')) {
+      event.preventDefault()
+      const sels = currentSels()
+      let next = sels
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') next = sels.map((sel) => moveCaret(sel, event.key === 'ArrowLeft' ? -1 : 1, shift, command))
+      else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') next = sels.map((sel) => moveCaretVertical(sel, event.key === 'ArrowUp' ? -1 : 1, shift))
+      else if (event.key === 'PageUp' || event.key === 'PageDown') {
+        const page = Math.max(1, Math.floor(viewHeight / LINE) - 1)
+        next = sels.map((sel) => moveCaretVertical(sel, event.key === 'PageUp' ? -page : page, shift))
+      } else {
+        next = sels.map((sel) => {
+          const text = lines[sel.head.line] ?? ''
+          const starts = rowStarts(text, shownColumns)
+          const row = rowIndex(text, sel.head.column, shownColumns)
+          const column = event.key === 'Home' ? (starts[row] ?? 0) : (starts[row + 1] ?? text.length)
+          const head = { line: sel.head.line, column }
+          return { anchor: shift ? sel.anchor : head, head, goal: visualColumn(text, column, shownColumns) }
+        })
+      }
+      applySels(dedupeSels(next))
+      return true
+    }
+    if (lower === 'enter' && carets.length > 0) {
+      event.preventDefault()
+      insertText('\n')
+      return true
+    }
+    return false
+  }
+
   const count = found.matches.length
+
+  const globalHits = query ? docHits : []
 
   return (
     <div className="log-page">
+      {findAll && (
+        <div className="log-global" role="dialog" aria-label={replaceOn ? '全局替换' : '全局查找'}>
+          <div className="log-global-head">
+            <p>{replaceOn ? '全局替换' : '全局查找'}</p>
+            <button type="button" onClick={closeGlobal}>
+              关闭
+            </button>
+          </div>
+          <form
+            className={found.invalid ? 'log-global-form invalid' : 'log-global-form'}
+            role="search"
+            onSubmit={(event) => {
+              event.preventDefault()
+              stepMatch(1)
+            }}
+          >
+            <div className="log-global-row">
+              <input
+                ref={findRef}
+                aria-label="全局搜索"
+                placeholder="在全部笔记里搜索"
+                value={query}
+                onChange={(event) => armSearch(event.target.value, regex, sensitive)}
+                onKeyDown={(event) => {
+                  if (event.altKey && event.key === 'Enter') {
+                    event.preventDefault()
+                    selectMatches()
+                    return
+                  }
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    stepMatch(event.shiftKey ? -1 : 1)
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    if (replaceOn) backToSearch()
+                    else closeGlobal()
+                  }
+                }}
+              />
+              <button type="button" aria-pressed={sensitive} title="区分大小写" onClick={() => armSearch(query, regex, !sensitive)}>
+                Aa
+              </button>
+              <button type="button" aria-pressed={regex} title="使用正则表达式" onClick={() => armSearch(query, !regex, sensitive)}>
+                .*
+              </button>
+              <span className="log-find-count">{query ? (found.invalid ? '正则无效' : count === 0 && globalHits.length === 0 ? '无结果' : `${count + globalHits.reduce((sum, hit) => sum + hit.count, 0)} 处`) : ''}</span>
+              <button type="button" aria-label="上一处" disabled={count === 0} onClick={() => stepMatch(-1)}>
+                ↑
+              </button>
+              <button type="button" aria-label="下一处" disabled={count === 0} onClick={() => stepMatch(1)}>
+                ↓
+              </button>
+              {replaceOn && (
+                <button type="button" onClick={backToSearch}>
+                  只搜索
+                </button>
+              )}
+            </div>
+            {replaceOn && (
+              <div className="log-global-row">
+                <input
+                  ref={replaceRef}
+                  aria-label="全局替换"
+                  placeholder="替换为"
+                  value={replacement}
+                  onChange={(event) => setReplacement(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      if (event.altKey) replaceEvery()
+                      else replaceCurrent()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      backToSearch()
+                    }
+                  }}
+                />
+                <button type="button" disabled={!query || found.invalid || count === 0} onClick={replaceCurrent}>
+                  替换
+                </button>
+                <button type="button" disabled={!query || found.invalid || (count === 0 && globalHits.length === 0)} onClick={replaceEvery}>
+                  全部页面
+                </button>
+              </div>
+            )}
+          </form>
+          {!query ? (
+            <p className="log-global-note">在 Daily、感想、草稿和任务里查找。</p>
+          ) : (
+            <div className="log-global-hits">
+              <button
+                type="button"
+                className="log-global-hit"
+                onClick={() => {
+                  const match = found.matches[active] ?? found.matches[0]
+                  if (match) showFound(match)
+                  imeRef.current?.focus({ preventScroll: true })
+                }}
+              >
+                <span>Daily</span>
+                <span>{found.invalid ? '正则无效' : `${count} 处`}</span>
+              </button>
+              {globalHits.map((hit) => (
+                <button key={hit.id} type="button" className="log-global-hit" onClick={() => onOpenDoc?.(hit.id)}>
+                  <span>{hit.title}</span>
+                  <span>{hit.count} 处</span>
+                </button>
+              ))}
+              {!found.invalid && count === 0 && globalHits.length === 0 && <p className="log-global-note">没有匹配</p>}
+            </div>
+          )}
+        </div>
+      )}
       <div className="log-top">
         <button type="button" className="log-today" onClick={addToday}>
           今天
@@ -491,6 +999,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
           ))}
         </nav>
         <div className="log-tools">
+          {!findAll && (
           <form
             className={found.invalid ? 'log-find invalid' : 'log-find'}
             role="search"
@@ -506,10 +1015,20 @@ export function LogPage({ body, onChange }: LogPageProps) {
               value={query}
               onChange={(event) => armSearch(event.target.value, regex, sensitive)}
               onKeyDown={(event) => {
+                if (event.altKey && event.key === 'Enter') {
+                  event.preventDefault()
+                  selectMatches()
+                  return
+                }
                 if (event.key === 'Enter') {
                   event.preventDefault()
                   stepMatch(event.shiftKey ? -1 : 1)
                 } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  if (replaceOn) {
+                    backToSearch()
+                    return
+                  }
                   armSearch('', regex, sensitive)
                   event.currentTarget.blur()
                 }
@@ -528,7 +1047,38 @@ export function LogPage({ body, onChange }: LogPageProps) {
             <button type="button" aria-label="下一处" disabled={count === 0} onClick={() => stepMatch(1)}>
               ↓
             </button>
+            {replaceOn && (
+              <div className="log-replace">
+                <input
+                  ref={replaceRef}
+                  aria-label="替换"
+                  placeholder="替换"
+                  value={replacement}
+                  onChange={(event) => setReplacement(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      if (event.altKey) replaceEvery()
+                      else replaceCurrent()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      backToSearch()
+                    }
+                  }}
+                />
+                <button type="button" disabled={!query || found.invalid || count === 0} onClick={replaceCurrent}>
+                  替换
+                </button>
+                <button type="button" disabled={!query || found.invalid || count === 0} onClick={replaceEvery}>
+                  全部
+                </button>
+                <button type="button" onClick={backToSearch}>
+                  只搜索
+                </button>
+              </div>
+            )}
           </form>
+          )}
           <button
             type="button"
             className="log-mode"
@@ -567,7 +1117,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
         />
       ) : (
         <div
-          className="log-frame"
+          className={wrap ? 'log-frame' : 'log-frame nowrap'}
           ref={frameRef}
           onScroll={onFrameScroll}
           onMouseDown={(event) => {
@@ -576,15 +1126,29 @@ export function LogPage({ body, onChange }: LogPageProps) {
             if (target instanceof Element && target.closest('textarea')) return
             event.preventDefault()
             const point = pointFromEvent(event)
+            if (event.altKey) {
+              const sels = currentSels()
+              const index = sels.findIndex((sel) => samePoint(sel.anchor, sel.head) && samePoint(sel.head, point))
+              if (index >= 0 && sels.length > 1) {
+                pushCursorUndo()
+                applySels(sels.filter((_, item) => item !== index))
+              } else if (index < 0) {
+                pushCursorUndo()
+                applySels([...sels, { anchor: point, head: point, goal: visualColumn(lines[point.line] ?? '', point.column, shownColumns) }])
+              }
+              imeRef.current?.focus({ preventScroll: true })
+              return
+            }
+            setCarets([])
             if (event.shiftKey) setAnchor((current) => current ?? cursor)
             else setAnchor(point)
             setCursor(point)
-            goal.current = visualColumn(lines[point.line] ?? '', point.column, columns)
+            goal.current = visualColumn(lines[point.line] ?? '', point.column, shownColumns)
             imeRef.current?.focus({ preventScroll: true })
             const move = (ev: MouseEvent) => {
               const next = pointFromEvent(ev)
               setCursor(next)
-              goal.current = visualColumn(lines[next.line] ?? '', next.column, columns)
+              goal.current = visualColumn(lines[next.line] ?? '', next.column, shownColumns)
             }
             const up = () => {
               window.removeEventListener('mousemove', move)
@@ -594,21 +1158,23 @@ export function LogPage({ body, onChange }: LogPageProps) {
             window.addEventListener('mouseup', up)
           }}
         >
-          <div className="log-sheet" style={{ height: layout.total + Math.max(0, viewHeight - LINE) }}>
+          <div className="log-sheet" style={{ height: layout.total + Math.max(0, viewHeight - LINE), width: sheetWidth }}>
             {Array.from({ length: Math.max(0, end - start) }, (_, slot) => {
               const index = start + slot
               const text = lines[index] ?? ''
               const origin = offsets[index] ?? 0
               return (
-                <div key={index} className={selection && index > selection.start.line && index < selection.end.line ? 'log-row chosen' : 'log-row'} data-line={index} style={{ top: layout.tops[index] ?? 0, height: (layout.rows[index] ?? 1) * LINE }}>
-                  <span className={index === cursor.line ? 'log-no current' : 'log-no'} style={{ width: gutter, transform: `translateX(${scrollLeft}px)` }}>
+                <div key={index} className={spans.some((span) => index > span.start.line && index < span.end.line) ? 'log-row chosen' : 'log-row'} data-line={index} style={{ top: layout.tops[index] ?? 0, height: (layout.rows[index] ?? 1) * LINE }}>
+                  <span className={index === cursor.line || carets.some((sel) => sel.head.line === index) ? 'log-no current' : 'log-no'} style={{ width: gutter, transform: `translateX(${scrollLeft}px)` }}>
                     {index + 1}
                   </span>
-                  <span className="log-cell">{paintLine(text, lineDecor(text, origin, found.matches, active, selection, index), colors.length === lines.length ? colors[index] : undefined)}</span>
+                  <span className="log-cell">{paintLine(text, lineDecor(text, origin, found.matches, active, spans, index), colors.length === lines.length ? colors[index] : undefined)}</span>
                 </div>
               )
             })}
-            {focused && !imeOpen && selection == null && <div ref={caretRef} className="log-caret" />}
+            <div className="log-carets">
+              {focused && !imeOpen && caretPoints.map((_, index) => <div key={index} data-caret={index} className="log-caret" />)}
+            </div>
             <textarea
               ref={imeRef}
               className={imeOpen ? 'log-ime composing' : 'log-ime'}
@@ -640,22 +1206,24 @@ export function LogPage({ body, onChange }: LogPageProps) {
                 insertText(event.clipboardData.getData('text/plain'))
               }}
               onCopy={(event) => {
-                const text = selectedText(lines, anchor, cursor)
+                const text = currentSels().map((sel) => selectedText(lines, sel.anchor, sel.head)).filter(Boolean).join('\n')
                 if (!text) return
                 event.preventDefault()
                 event.clipboardData.setData('text/plain', text)
               }}
               onCut={(event) => {
-                const text = selectedText(lines, anchor, cursor)
+                const text = currentSels().map((sel) => selectedText(lines, sel.anchor, sel.head)).filter(Boolean).join('\n')
                 if (!text) return
                 event.preventDefault()
                 event.clipboardData.setData('text/plain', text)
-                erase(true)
+                const edited = insertAtSels(lines, currentSels(), '')
+                commitSels(edited.lines.join('\n'), edited.sels)
               }}
               onKeyDown={(event) => {
+                if (handleEditShortcut(event)) return
                 const shift = event.shiftKey
                 const command = event.ctrlKey || event.metaKey
-                if (command && event.key.toLowerCase() === 'z') {
+                if (command && event.key.toLowerCase() === 'z' && !event.altKey) {
                   event.preventDefault()
                   if (shift) redo()
                   else undo()
@@ -666,8 +1234,9 @@ export function LogPage({ body, onChange }: LogPageProps) {
                   redo()
                   return
                 }
-                if (command && event.key.toLowerCase() === 'a') {
+                if (command && event.key.toLowerCase() === 'a' && !event.altKey && !event.shiftKey) {
                   event.preventDefault()
+                  setCarets([])
                   setAnchor({ line: 0, column: 0 })
                   const last = lines.length - 1
                   setCursor({ line: last, column: lines[last]?.length ?? 0 })
@@ -677,13 +1246,9 @@ export function LogPage({ body, onChange }: LogPageProps) {
                   if (composing.current || event.nativeEvent.isComposing) return
                   event.preventDefault()
                   const plain = shift || selectedRange()
-                  const edit = plain ? null : listEnterEdit(lines, cursor.line, cursor.column, event.ctrlKey ? (lines[cursor.line]?.length ?? cursor.column) : cursor.column)
+                  const edit = plain ? null : listEnterEdit(lines, cursor.line, cursor.column, cursor.column)
                   if (edit) commit(edit.text, edit.caret)
-                  else if (event.ctrlKey && !shift && !selectedRange()) {
-                    const next = lines.slice()
-                    next.splice(cursor.line + 1, 0, '')
-                    commit(next.join('\n'), { line: cursor.line + 1, column: 0 })
-                  } else insertText('\n')
+                  else insertText('\n')
                   return
                 }
                 if (event.key === 'Tab') {
@@ -696,7 +1261,7 @@ export function LogPage({ body, onChange }: LogPageProps) {
                 if (event.key === 'Backspace') {
                   if (composing.current || event.nativeEvent.isComposing) return
                   event.preventDefault()
-                  const edit = selectedRange() ? null : listBackspaceEdit(lines, cursor.line, cursor.column)
+                  const edit = selectedRange() || carets.length > 0 ? null : listBackspaceEdit(lines, cursor.line, cursor.column)
                   if (edit) commit(edit.text, edit.caret)
                   else erase(true)
                   return
@@ -731,8 +1296,8 @@ export function LogPage({ body, onChange }: LogPageProps) {
                 if (event.key === 'Home' || event.key === 'End') {
                   event.preventDefault()
                   const text = lines[cursor.line] ?? ''
-                  const starts = rowStarts(text, columns)
-                  const row = rowIndex(text, cursor.column, columns)
+                  const starts = rowStarts(text, shownColumns)
+                  const row = rowIndex(text, cursor.column, shownColumns)
                   const column = event.key === 'Home' ? (starts[row] ?? 0) : (starts[row + 1] ?? text.length)
                   moveTo({ line: cursor.line, column }, shift)
                   return
@@ -764,6 +1329,22 @@ const placeKey = 'myplans.daily.place'
 
 type Place = { mode: 'source' | 'preview'; line: number; source: number; sourceLeft: number; preview: number }
 
+function readWrap(): boolean {
+  try {
+    return localStorage.getItem('myplans.daily.wrap') !== '0'
+  } catch {
+    return true
+  }
+}
+
+function storeWrap(on: boolean) {
+  try {
+    localStorage.setItem('myplans.daily.wrap', on ? '1' : '0')
+  } catch {
+    return
+  }
+}
+
 function readPlace(): Place | null {
   try {
     const raw = localStorage.getItem(placeKey)
@@ -790,24 +1371,6 @@ function writePlace(place: Place) {
   } catch {
     return
   }
-}
-
-function samePoint(a: Point, b: Point): boolean {
-  return a.line === b.line && a.column === b.column
-}
-
-function comparePoint(a: Point, b: Point): number {
-  if (a.line !== b.line) return a.line - b.line
-  return a.column - b.column
-}
-
-function orderPoints(a: Point, b: Point): [Point, Point] {
-  return comparePoint(a, b) <= 0 ? [a, b] : [b, a]
-}
-
-function clampPoint(point: Point, lines: string[]): Point {
-  const line = Math.max(0, Math.min(lines.length - 1, point.line))
-  return { line, column: Math.max(0, Math.min(lines[line]?.length ?? 0, point.column)) }
 }
 
 function selectionSpan(anchor: Point | null, cursor: Point): { start: Point; end: Point } | null {
@@ -1042,17 +1605,6 @@ function listTabEdit(lines: string[], lineNo: number, column: number, shift: boo
   return /^\s*[0-9]+[.)] +/.test(line) ? joined(renumberOrdered(next, lineNo), caret) : joined(next, caret)
 }
 
-function spliceLines(lines: string[], start: Point, end: Point, insert: string): { text: string; caret: Point } {
-  const [a, b] = orderPoints(start, end)
-  const head = (lines[a.line] ?? '').slice(0, a.column)
-  const tail = (lines[b.line] ?? '').slice(b.column)
-  const parts = `${head}${insert}${tail}`.split('\n')
-  const next = lines.slice(0, a.line).concat(parts, lines.slice(b.line + 1))
-  const insertParts = insert.split('\n')
-  const column = insertParts.length === 1 ? head.length + insert.length : insertParts[insertParts.length - 1].length
-  return { text: next.join('\n'), caret: { line: a.line + parts.length - 1, column } }
-}
-
 function selectedText(lines: string[], anchor: Point | null, cursor: Point): string {
   const span = selectionSpan(anchor, cursor)
   if (!span) return ''
@@ -1196,18 +1748,18 @@ function visibleEnd(tops: number[], from: number, limit: number): number {
   return index
 }
 
-function wrapColumns(frame: HTMLElement, gutter: number): number {
+function wrapColumns(frame: HTMLElement, gutter: number): { columns: number; unit: number } {
   const style = getComputedStyle(frame)
   const pad = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
   const probe = document.createElement('span')
   probe.textContent = '0000000000'
   probe.style.cssText = 'position:absolute;left:-9999px;visibility:hidden;white-space:pre;font:inherit'
   frame.appendChild(probe)
-  const half = probe.getBoundingClientRect().width / 10 || 7.5
+  const unit = probe.getBoundingClientRect().width / 10 || 7.5
   probe.remove()
   const inner = frame.clientWidth - pad - gutter - CELL_PAD
-  if (half <= 0 || inner <= 0) return 1
-  return Math.max(1, Math.floor(inner / half))
+  if (unit <= 0 || inner <= 0) return { columns: 1, unit }
+  return { columns: Math.max(1, Math.floor(inner / unit)), unit }
 }
 
 function columnAt(cell: HTMLElement, clientX: number, clientY: number): number {
@@ -1264,7 +1816,7 @@ function caretBox(cell: HTMLElement, column: number, sheet: HTMLElement): { x: n
 
 type Decor = { start: number; end: number; find: boolean; current: boolean; selected: boolean }
 
-function lineDecor(text: string, origin: number, matches: Match[], active: number, selection: { start: Point; end: Point } | null, line: number): Decor[] {
+function lineDecor(text: string, origin: number, matches: Match[], active: number, spans: { start: Point; end: Point }[], line: number): Decor[] {
   const ranges: Decor[] = []
   matches.forEach((match, index) => {
     if (match.end <= origin || match.start >= origin + text.length) return
@@ -1276,9 +1828,10 @@ function lineDecor(text: string, origin: number, matches: Match[], active: numbe
       selected: false,
     })
   })
-  if (selection && line >= selection.start.line && line <= selection.end.line) {
-    const start = line === selection.start.line ? selection.start.column : 0
-    const end = line === selection.end.line ? selection.end.column : text.length
+  for (const span of spans) {
+    if (line < span.start.line || line > span.end.line) continue
+    const start = line === span.start.line ? span.start.column : 0
+    const end = line === span.end.line ? span.end.column : text.length
     if (end > start) ranges.push({ start, end, find: false, current: false, selected: true })
   }
   return ranges
@@ -1346,42 +1899,6 @@ function siblings(headings: MarkdownHeading[], heading: MarkdownHeading): Markdo
   if (index < 0) return [heading]
   const parent = parentLine(headings, index)
   return headings.filter((item, itemIndex) => item.level === heading.level && parentLine(headings, itemIndex) === parent)
-}
-
-function collectMatches(text: string, query: string, regex: boolean, sensitive: boolean): { matches: Match[]; invalid: boolean } {
-  if (!query) return { matches: [], invalid: false }
-  if (!regex) {
-    const hay = sensitive ? text : text.toLowerCase()
-    const needle = sensitive ? query : query.toLowerCase()
-    const matches: Match[] = []
-    let from = 0
-    while (needle && from <= hay.length) {
-      const at = hay.indexOf(needle, from)
-      if (at < 0) break
-      matches.push(locate(text, at, at + needle.length))
-      from = at + needle.length
-      if (matches.length >= 2000) break
-    }
-    return { matches, invalid: false }
-  }
-  let pattern: RegExp
-  try {
-    pattern = new RegExp(query, sensitive ? 'g' : 'gi')
-  } catch {
-    return { matches: [], invalid: true }
-  }
-  const matches: Match[] = []
-  for (const found of text.matchAll(pattern)) {
-    if (!found[0]) continue
-    const start = found.index ?? 0
-    matches.push(locate(text, start, start + found[0].length))
-    if (matches.length >= 2000) break
-  }
-  return { matches, invalid: false }
-}
-
-function locate(text: string, start: number, end: number): Match {
-  return { start, end, line: text.slice(0, start).split('\n').length - 1 }
 }
 
 const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']

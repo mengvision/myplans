@@ -129,8 +129,28 @@ const shortcuts = [
   ['Esc', '离开输入；全屏先收回，再返回'],
   ['/', '在正文里补 Markdown'],
   ['Ctrl/⌘ S', '不用按，改动会自动保存'],
-  ['Ctrl/⌘ F', '在 Daily 里查找'],
   ['Ctrl/⌘ Z', '在 Daily 里撤销'],
+] as const
+
+const sourceShortcuts = [
+  ['Alt ↑/↓', '上移/下移行'],
+  ['Shift Alt ↑/↓', '向上/向下复制行'],
+  ['Ctrl Shift K', '删除当前行'],
+  ['Ctrl Enter', '下方插入空行'],
+  ['Ctrl Shift Enter', '上方插入空行'],
+  ['Ctrl [ / ]', '减少/增加缩进'],
+  ['Alt Z', '切换自动换行'],
+  ['Ctrl Alt ↑/↓', '向上/向下加光标'],
+  ['Alt 点击', '在点击处加光标'],
+  ['Ctrl D', '选中下一处相同词'],
+  ['Ctrl Shift L', '选中全部相同词'],
+  ['Shift Alt I', '每行末尾加光标'],
+  ['Ctrl U', '撤销上一次加光标'],
+  ['Ctrl F / H', '当前笔记查找/替换'],
+  ['Ctrl Shift F / H', '全部笔记查找/替换'],
+  ['Alt Enter', '选中所有匹配'],
+  ['Shift Alt F', '去掉行尾空格'],
+  ['Ctrl /', '切换行注释'],
 ] as const
 
 function EditorSettings({ style, onBack }: { style: CodeStyle; onBack: () => void }) {
@@ -156,6 +176,15 @@ function EditorSettings({ style, onBack }: { style: CodeStyle; onBack: () => voi
       <h2>快捷键</h2>
       <ul className="shortcut-list">
         {shortcuts.map(([keys, label]) => (
+          <li key={keys}>
+            <kbd>{keys}</kbd>
+            <span>{label}</span>
+          </li>
+        ))}
+      </ul>
+      <h2>Daily 源码</h2>
+      <ul className="shortcut-list">
+        {sourceShortcuts.map(([keys, label]) => (
           <li key={keys}>
             <kbd>{keys}</kbd>
             <span>{label}</span>

@@ -589,7 +589,26 @@ export default function App() {
                 ) : surface === 'drafts' ? (
                   <DraftBoard drafts={drafts} flow={draftFlow} onOpen={openNote} onCreate={addDraft} />
                 ) : surface === 'logs' ? (
-                  log ? <LogPage body={log.body} onChange={(body) => patchTask(log.id, { body })} /> : null
+                  log ? (
+                    <LogPage
+                      body={log.body}
+                      onChange={(body) => patchTask(log.id, { body })}
+                      library={tasks
+                        .filter((task) => task.id !== log.id)
+                        .map((task) => ({
+                          id: task.id,
+                          title: displayTitle(task) || (isDraft(task) ? '未命名草稿' : isNote(task) ? '未命名感想' : '未命名任务'),
+                          body: task.body,
+                        }))}
+                      onOpenDoc={(id) => {
+                        const task = tasks.find((item) => item.id === id)
+                        if (!task) return
+                        if (isNote(task) || isDraft(task)) openNote(id)
+                        else openTask(id)
+                      }}
+                      onReplaceDoc={(id, body) => patchTask(id, { body })}
+                    />
+                  ) : null
                 ) : view === 'board' && !(filtered.length === 0 && filtersActive) ? (
                   <BoardView
                     groups={groups}
