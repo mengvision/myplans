@@ -1,6 +1,6 @@
 import { clearLegacyTasks, cloneTasks, normalizeTask, readLegacyTasks, seedTasks } from './data'
 import { apiFetch } from './session.ts'
-import { defaultCategories, defaultGroups, type CategoryItem, type Group, type Task } from './domain'
+import { defaultCategories, defaultGroups, sanitizeTaskRefs, type CategoryItem, type Group, type Task } from './domain'
 
 export type Workspace = { tasks: Task[]; groups: Group[]; categories: CategoryItem[] }
 
@@ -50,8 +50,8 @@ async function readOrImport(): Promise<Workspace> {
   }
   const groups = groupsFromPayload(payload.groups)
   const categories = categoriesFromPayload(payload.categories)
-  if (payload.initialized) return { tasks: tasksFromPayload(payload.tasks), groups, categories }
-  const initial = readLegacyTasks() ?? cloneTasks(seedTasks)
+  if (payload.initialized) return { tasks: sanitizeTaskRefs(tasksFromPayload(payload.tasks)), groups, categories }
+  const initial = sanitizeTaskRefs(readLegacyTasks() ?? cloneTasks(seedTasks))
   await saveTasks(initial)
   clearLegacyTasks()
   return { tasks: initial, groups, categories }

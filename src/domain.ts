@@ -24,6 +24,7 @@ export type Task = {
   due: string
   tags: string[]
   body: string
+  refs: string[]
 }
 
 export type DatabasePage = {
@@ -84,6 +85,53 @@ export function isLog(task: { category: string }): boolean {
 
 export function isDraft(task: { category: string }): boolean {
   return task.category === draftCategory
+}
+
+export function isPlan(task: { category: string }): boolean {
+  return !isNote(task) && !isLog(task) && !isDraft(task)
+}
+
+export function isLinkable(task: { category: string }): boolean {
+  return isDraft(task) || isPlan(task)
+}
+
+export function cleanRefs(task: Pick<Task, 'id' | 'category' | 'refs'>, tasks: Pick<Task, 'id' | 'category'>[]): string[] {
+  if (!isPlan(task)) return []
+  const seen = new Set<string>()
+  const refs: string[] = []
+  for (const id of task.refs) {
+    if (id === task.id || seen.has(id)) continue
+    const target = tasks.find((item) => item.id === id)
+    if (!target || !isLinkable(target)) continue
+    seen.add(id)
+    refs.push(id)
+  }
+  return refs
+}
+
+export function sanitizeTaskRefs(tasks: Task[]): Task[] {
+  let changed = false
+  const next = tasks.map((task) => {
+    const refs = cleanRefs(task, tasks)
+    if (refs.length === task.refs.length && refs.every((id, index) => id === task.refs[index])) return task
+    changed = true
+    return { ...task, refs }
+  })
+  return changed ? next : tasks
+}
+
+export function addTaskRef(tasks: Task[], ownerId: string, targetId: string): Task[] {
+  if (ownerId === targetId) return tasks
+  const owner = tasks.find((task) => task.id === ownerId)
+  const target = tasks.find((task) => task.id === targetId)
+  if (!owner || !target || !isPlan(owner) || !isLinkable(target) || owner.refs.includes(targetId)) return tasks
+  return tasks.map((task) => (task.id === ownerId ? { ...task, refs: [...task.refs, targetId] } : task))
+}
+
+export function removeTaskRef(tasks: Task[], ownerId: string, targetId: string): Task[] {
+  const owner = tasks.find((task) => task.id === ownerId)
+  if (!owner || !owner.refs.includes(targetId)) return tasks
+  return tasks.map((task) => (task.id === ownerId ? { ...task, refs: task.refs.filter((id) => id !== targetId) } : task))
 }
 
 export type MarkdownHeading = { level: number; text: string; line: number }
@@ -189,11 +237,12 @@ export function isSameTask(a: Task, b: Task): boolean {
     a.due !== b.due ||
     a.status !== b.status ||
     a.category !== b.category ||
-    a.tags.length !== b.tags.length
+    a.tags.length !== b.tags.length ||
+    a.refs.length !== b.refs.length
   ) {
     return false
   }
-  return a.tags.every((tag, index) => tag === b.tags[index])
+  return a.tags.every((tag, index) => tag === b.tags[index]) && a.refs.every((id, index) => id === b.refs[index])
 }
 
 export function uid(prefix: string): string {
@@ -209,6 +258,7 @@ export function createTask(partial: Partial<Omit<Task, 'id'>> = {}): Task {
     due: '',
     tags: [],
     body: '',
+    refs: [],
     ...partial,
   }
 }

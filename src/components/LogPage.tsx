@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { shikiTheme, useCodeStyle } from '../codeStyle'
 import { markdownHeadings, type MarkdownHeading } from '../domain'
 import { highlightLog, type LineToken } from '../logHighlight'
+import { captureClipboard, pastedText } from '../pasteSource'
 import {
   clampPoint,
   collectMatches,
@@ -74,6 +75,10 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
   const [cursor, setCursor] = useState<Point>({ line: saved ? Math.min(saved.line, endLine) : endLine, column: 0 })
   const [anchor, setAnchor] = useState<Point | null>(null)
   const [carets, setCarets] = useState<Sel[]>([])
+  const editRef = useRef({ body, cursor, anchor, carets })
+  useEffect(() => {
+    editRef.current = { body, cursor, anchor, carets }
+  })
   const [wrap, setWrap] = useState(readWrap)
   const [unitPx, setUnitPx] = useState(7.5)
   const [replaceOn, setReplaceOn] = useState(false)
@@ -336,23 +341,48 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
   }
 
   function commitSels(next: string, sels: Sel[]) {
+    const current = editRef.current
     const host = next.split('\n')
     const clamped = (sels.length ? sels : [{ anchor: { line: 0, column: 0 }, head: { line: 0, column: 0 } }]).map((sel) => ({
       anchor: clampPoint(sel.anchor, host),
       head: clampPoint(sel.head, host),
     }))
     const primary = clamped[clamped.length - 1]
-    if (next !== body) {
-      undoStack.current.push({ body, cursor, anchor, carets })
+    const nextAnchor = samePoint(primary.anchor, primary.head) ? null : primary.anchor
+    const nextCarets = clamped.slice(0, -1)
+    if (next !== current.body) {
+      undoStack.current.push({ body: current.body, cursor: current.cursor, anchor: current.anchor, carets: current.carets })
       if (undoStack.current.length > 200) undoStack.current.shift()
       redoStack.current = []
       cursorPast.current = []
       onChange(next)
     }
-    setCarets(clamped.slice(0, -1))
-    setAnchor(samePoint(primary.anchor, primary.head) ? null : primary.anchor)
+    editRef.current = { body: next, cursor: primary.head, anchor: nextAnchor, carets: nextCarets }
+    setCarets(nextCarets)
+    setAnchor(nextAnchor)
     setCursor(primary.head)
     goal.current = visualColumn(host[primary.head.line] ?? '', primary.head.column, shownColumns)
+  }
+
+  function liveSels(): Sel[] {
+    const current = editRef.current
+    return [...current.carets, { anchor: current.anchor ?? current.cursor, head: current.cursor, goal: goal.current }]
+  }
+
+  function insertWith(text: string, sels: Sel[]) {
+    const host = editRef.current.body.replace(/\r\n?/g, '\n').split('\n')
+    const edited = insertAtSels(host, sels, text)
+    commitSels(edited.lines.join('\n'), edited.sels)
+  }
+
+  function takeClipboard(data: DataTransfer, sels: Sel[]) {
+    const captured = captureClipboard(data)
+    const bodyAt = editRef.current.body
+    void pastedText(captured).then((text) => {
+      if (!text) return
+      insertWith(text, editRef.current.body === bodyAt ? sels : liveSels())
+      imeRef.current?.focus({ preventScroll: true })
+    })
   }
 
   function commit(next: string, caret: Point) {
@@ -362,7 +392,9 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
   function undo() {
     const snap = undoStack.current.pop()
     if (!snap) return
-    redoStack.current.push({ body, cursor, anchor, carets })
+    const current = editRef.current
+    redoStack.current.push({ body: current.body, cursor: current.cursor, anchor: current.anchor, carets: current.carets })
+    editRef.current = { body: snap.body, cursor: snap.cursor, anchor: snap.anchor ?? null, carets: snap.carets ?? [] }
     setCarets(snap.carets ?? [])
     setAnchor(snap.anchor ?? null)
     setCursor(snap.cursor)
@@ -374,7 +406,9 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
   function redo() {
     const snap = redoStack.current.pop()
     if (!snap) return
-    undoStack.current.push({ body, cursor, anchor, carets })
+    const current = editRef.current
+    undoStack.current.push({ body: current.body, cursor: current.cursor, anchor: current.anchor, carets: current.carets })
+    editRef.current = { body: snap.body, cursor: snap.cursor, anchor: snap.anchor ?? null, carets: snap.carets ?? [] }
     setCarets(snap.carets ?? [])
     setAnchor(snap.anchor ?? null)
     setCursor(snap.cursor)
@@ -497,11 +531,14 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
     const base = sourceText.replace(/\s+$/, '')
     const next = base ? `${base}\n${heading}\n` : `${heading}\n`
     const line = next.split('\n').length - 2
-    undoStack.current.push({ body, cursor, anchor, carets })
+    const current = editRef.current
+    undoStack.current.push({ body: current.body, cursor: current.cursor, anchor: current.anchor, carets: current.carets })
     redoStack.current = []
+    const caret = { line, column: heading.length }
+    editRef.current = { body: next, cursor: caret, anchor: null, carets: [] }
     setCarets([])
     setAnchor(null)
-    setCursor({ line, column: heading.length })
+    setCursor(caret)
     goal.current = visualColumn(heading, heading.length, shownColumns)
     onChange(next)
     requestAnimationFrame(() => reveal(line))
@@ -1120,6 +1157,17 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
           className={wrap ? 'log-frame' : 'log-frame nowrap'}
           ref={frameRef}
           onScroll={onFrameScroll}
+          onDragOver={(event) => {
+            if (![...event.dataTransfer.types].includes('Files') && !event.dataTransfer.types.includes('text/uri-list')) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'copy'
+          }}
+          onDrop={(event) => {
+            if (event.dataTransfer.files.length === 0 && !event.dataTransfer.types.includes('text/uri-list')) return
+            event.preventDefault()
+            const point = pointFromEvent(event)
+            takeClipboard(event.dataTransfer, [{ anchor: point, head: point }])
+          }}
           onMouseDown={(event) => {
             if (event.button !== 0) return
             const target = event.target
@@ -1203,7 +1251,8 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
               }}
               onPaste={(event) => {
                 event.preventDefault()
-                insertText(event.clipboardData.getData('text/plain'))
+                event.currentTarget.value = ''
+                takeClipboard(event.clipboardData, liveSels())
               }}
               onCopy={(event) => {
                 const text = currentSels().map((sel) => selectedText(lines, sel.anchor, sel.head)).filter(Boolean).join('\n')
@@ -1961,6 +2010,7 @@ function LogPreview({
   const [scroll, setScroll] = useState(initialScroll)
   const [view, setView] = useState(800)
   const [tail, setTail] = useState(0)
+  const [layoutTick, setLayoutTick] = useState(0)
   const total = tops[tops.length - 1] ?? 0
   let from = 0
   let hi = blocks.length
@@ -2043,7 +2093,7 @@ function LogPreview({
       })
       return changed ? next : prev
     })
-  }, [scroll, view, source, matches, active])
+  }, [scroll, view, source, matches, active, layoutTick])
 
   useLayoutEffect(() => {
     const node = localRef.current
@@ -2075,6 +2125,9 @@ function LogPreview({
     <article
       ref={localRef}
       className="log-preview markdown"
+      onLoadCapture={(event) => {
+        if (event.target instanceof HTMLImageElement) setLayoutTick((value) => value + 1)
+      }}
       onScroll={(event) => {
         const node = event.currentTarget
         if (holdEnd.current) holdEnd.current = false
@@ -2105,12 +2158,20 @@ function LogPreview({
 }
 
 function blockHeight(block: Block): number {
+  if (blockHasImage(block)) return 320
   if (block.kind === 'heading') return 72
   if (block.kind === 'hr') return 40
   if (block.kind === 'code') return 32 + block.text.split('\n').length * 22
   if (block.kind === 'quote') return 16 + block.parts.reduce((sum, part) => sum + wrappedLines(part.text) * 28, 8)
   if (block.kind === 'list') return 8 + block.items.reduce((sum, item) => sum + wrappedLines(item.text) * 32, 0)
   return 12 + block.parts.reduce((sum, part) => sum + wrappedLines(part.text) * 28, 8)
+}
+
+function blockHasImage(block: Block): boolean {
+  if (block.kind === 'heading') return /!\[[^\]]*\]\(/.test(block.text)
+  if (block.kind === 'p' || block.kind === 'quote') return block.parts.some((part) => /!\[[^\]]*\]\(/.test(part.text))
+  if (block.kind === 'list') return block.items.some((item) => /!\[[^\]]*\]\(/.test(item.text))
+  return false
 }
 
 function wrappedLines(text: string): number {
@@ -2267,6 +2328,7 @@ function lineOffsets(source: string): number[] {
 type Token =
   | { kind: 'text' | 'code' | 'strong' | 'em' | 'strike'; text: string; start: number }
   | { kind: 'link'; text: string; href: string; start: number }
+  | { kind: 'image'; alt: string; src: string; start: number }
 
 function renderInline(text: string, start: number, matches: Match[], active: number): ReactNode {
   return tokenizeInline(text, start).map((token, index) => {
@@ -2274,11 +2336,15 @@ function renderInline(text: string, start: number, matches: Match[], active: num
     if (token.kind === 'strong') return <strong key={index}>{renderInline(token.text, token.start, matches, active)}</strong>
     if (token.kind === 'em') return <em key={index}>{renderInline(token.text, token.start, matches, active)}</em>
     if (token.kind === 'strike') return <del key={index}>{renderInline(token.text, token.start, matches, active)}</del>
+    if (token.kind === 'image') {
+      const src = safeSrc(token.src)
+      return src ? <img key={index} src={src} alt={token.alt} /> : <span key={index}>{`![${token.alt}](${token.src})`}</span>
+    }
     if (token.kind === 'link') {
       const href = safeHref(token.href)
       const label = renderInline(token.text, token.start, matches, active)
       return href ? (
-        <a key={index} href={href}>
+        <a key={index} href={href} target={href.startsWith('/media/') ? '_blank' : undefined} rel={href.startsWith('/media/') ? 'noreferrer' : undefined}>
           {label}
         </a>
       ) : (
@@ -2293,6 +2359,14 @@ function tokenizeInline(text: string, abs: number): Token[] {
   const tokens: Token[] = []
   let index = 0
   while (index < text.length) {
+    if (text.startsWith('![', index)) {
+      const image = /^!\[([^\]]*)\]\(([^)\s]+)\)/.exec(text.slice(index))
+      if (image) {
+        tokens.push({ kind: 'image', alt: image[1], src: image[2], start: abs + index })
+        index += image[0].length
+        continue
+      }
+    }
     if (text[index] === '`') {
       const end = text.indexOf('`', index + 1)
       if (end > index) {
@@ -2333,7 +2407,17 @@ function tokenizeInline(text: string, abs: number): Token[] {
       }
     }
     let next = index + 1
-    while (next < text.length && text[next] !== '`' && text[next] !== '[' && text[next] !== '*' && text[next] !== '_' && text[next] !== '~') next += 1
+    while (
+      next < text.length &&
+      !text.startsWith('![', next) &&
+      text[next] !== '`' &&
+      text[next] !== '[' &&
+      text[next] !== '*' &&
+      text[next] !== '_' &&
+      text[next] !== '~'
+    ) {
+      next += 1
+    }
     tokens.push({ kind: 'text', text: text.slice(index, next), start: abs + index })
     index = next
   }
@@ -2364,6 +2448,17 @@ function markPlain(text: string, start: number, matches: Match[], active: number
       </mark>
     )
   })
+}
+
+function safeSrc(src: string): string | null {
+  if (/^\/media\/[A-Za-z0-9_-]{8,32}\.[A-Za-z0-9]{1,8}$/.test(src)) return src
+  try {
+    const url = new URL(src)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return src
+  } catch {
+    return null
+  }
+  return null
 }
 
 function safeHref(href: string): string | null {

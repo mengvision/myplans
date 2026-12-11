@@ -4,11 +4,13 @@ import { BoardView } from './components/BoardView'
 import { CategoryChoices } from './components/CategoryChoices'
 import { LogPage } from './components/LogPage'
 import { DraftBoard } from './components/DraftBoard'
+import { type RefItem } from './components/PageLinks'
 import { NoteList } from './components/NoteList'
 import { TableView } from './components/TableView'
 import { TaskPage } from './components/TaskPage'
 import {
   categoryName,
+  addTaskRef,
   createTask,
   defaultCategories,
   defaultGroups,
@@ -18,8 +20,12 @@ import {
   insertTask,
   draftCategory,
   isDraft,
+  isLinkable,
   isLog,
   isNote,
+  isPlan,
+  removeTaskRef,
+  sanitizeTaskRefs,
   logCategory,
   noteCategory,
   placeTask,
@@ -42,6 +48,7 @@ type Toast = { message: string; undo?: () => void }
 type ViewMode = 'board' | 'table'
 type Surface = 'plans' | 'notes' | 'logs' | 'drafts'
 type DraftFlow = 'row' | 'column'
+type PageFrame = { id: string; expanded: boolean }
 
 function readDraftFlow(): DraftFlow {
   try {
@@ -66,6 +73,15 @@ function readSurface(): Surface {
   return 'plans'
 }
 
+function refItem(task: Task): RefItem {
+  const title = displayTitle(task)
+  return {
+    id: task.id,
+    title: title || (isDraft(task) ? '未命名草稿' : '未命名任务'),
+    kind: isDraft(task) ? 'draft' : 'plan',
+  }
+}
+
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [groups, setGroups] = useState<Group[]>(defaultGroups)
@@ -80,11 +96,13 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<Category | 'all'>('all')
   const [openId, setOpenId] = useState<string | null>(null)
+  const [backStack, setBackStack] = useState<PageFrame[]>([])
   const [creatingId, setCreatingId] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [toast, setToast] = useState<Toast | null>(null)
   const [draftFlow, setDraftFlow] = useState<DraftFlow>(readDraftFlow)
   const draftSnapshot = useRef<Task | null>(null)
+  const holdOpen = useRef(false)
 
   useEffect(() => {
     let ignore = false
@@ -108,7 +126,7 @@ export default function App() {
 
   useEffect(() => {
     if (!hydrated.current) return
-    saveTasks(tasks).catch(() => {
+    saveTasks(sanitizeTaskRefs(tasks)).catch(() => {
       setToast({ message: '没能写入本机数据库' })
     })
   }, [tasks])
@@ -155,6 +173,7 @@ export default function App() {
     dropUntouchedDraft()
     setExpanded(false)
     setOpenId(null)
+    setBackStack([])
   }, [dropUntouchedDraft])
 
   useEffect(() => {
@@ -162,6 +181,10 @@ export default function App() {
       const hash = window.location.hash
       if (hash !== '#notes' && hash !== '#plans' && hash !== '#log' && hash !== '#drafts') return
       setSurface(readSurface())
+      if (holdOpen.current) {
+        holdOpen.current = false
+        return
+      }
       closeDrawer()
     }
     window.addEventListener('hashchange', onHash)
@@ -171,6 +194,7 @@ export default function App() {
   const openTask = useCallback(
     (id: string) => {
       if (draftSnapshot.current?.id !== id) dropUntouchedDraft()
+      setBackStack([])
       setExpanded(false)
       setOpenId(id)
     },
@@ -217,10 +241,54 @@ export default function App() {
   const openNote = useCallback(
     (id: string) => {
       if (draftSnapshot.current?.id !== id) dropUntouchedDraft()
+      setBackStack([])
       setExpanded(true)
       setOpenId(id)
     },
     [dropUntouchedDraft],
+  )
+
+  const openLinked = useCallback(
+    (id: string) => {
+      const target = tasks.find((task) => task.id === id)
+      if (!target || !isLinkable(target) || target.id === openId) return
+      if (draftSnapshot.current?.id !== id) dropUntouchedDraft()
+      if (openId) setBackStack((stack) => [...stack, { id: openId, expanded }])
+      if (isDraft(target)) setExpanded(true)
+      setOpenId(id)
+    },
+    [dropUntouchedDraft, expanded, openId, tasks],
+  )
+
+  const goBack = useCallback(() => {
+    const frame = backStack[backStack.length - 1]
+    if (!frame || !tasks.some((task) => task.id === frame.id)) {
+      closeDrawer()
+      return
+    }
+    if (draftSnapshot.current?.id !== frame.id) dropUntouchedDraft()
+    setBackStack(backStack.slice(0, -1))
+    setExpanded(frame.expanded)
+    setOpenId(frame.id)
+  }, [backStack, closeDrawer, dropUntouchedDraft, tasks])
+
+  const promoteDraft = useCallback(
+    (categoryId: string) => {
+      if (!openId || !categories.some((item) => item.id === categoryId)) return
+      const current = tasks.find((task) => task.id === openId)
+      if (!current || !isDraft(current)) return
+      const status = groups[0]?.id ?? 'plan'
+      const title = displayTitle(current)
+      setTasks((items) => items.map((task) => (task.id === openId ? { ...task, category: categoryId, status } : task)))
+      setCategoryFilter(categoryId)
+      setToast({ message: title ? `「${title}」已转入项目计划` : '已转入项目计划' })
+      if (window.location.hash !== '#plans') {
+        holdOpen.current = true
+        window.location.hash = '#plans'
+      }
+      setSurface('plans')
+    },
+    [categories, groups, openId, tasks],
   )
 
   const patchTask = useCallback((id: string, patch: Partial<Task>) => {
@@ -272,16 +340,26 @@ export default function App() {
       if (index < 0) return
       const task = tasks[index]
       if (draftSnapshot.current?.id === id) draftSnapshot.current = null
-      setTasks((current) => current.filter((item) => item.id !== id))
+      const affected = tasks.filter((item) => item.id !== id && item.refs.includes(id)).map((item) => ({ id: item.id, refs: item.refs }))
+      setTasks((current) =>
+        current
+          .filter((item) => item.id !== id)
+          .map((item) => (item.refs.includes(id) ? { ...item, refs: item.refs.filter((ref) => ref !== id) } : item)),
+      )
       setExpanded(false)
       setOpenId(null)
+      setBackStack([])
       setCreatingId(null)
       setToast({
         message: displayTitle(task) ? `已删除「${displayTitle(task)}」` : '已删除这条任务',
         undo: () => {
           setTasks((current) => {
-            if (current.some((item) => item.id === task.id)) return current
-            const next = current.slice()
+            const restored = current.map((item) => {
+              const previous = affected.find((entry) => entry.id === item.id)
+              return previous ? { ...item, refs: previous.refs } : item
+            })
+            if (restored.some((item) => item.id === task.id)) return restored
+            const next = restored.slice()
             next.splice(Math.min(index, next.length), 0, task)
             return next
           })
@@ -330,9 +408,36 @@ export default function App() {
     }
   }, [addDraft, addNote, addTask, closeDrawer, expanded, openId, surface])
 
-  const planTasks = useMemo(() => tasks.filter((task) => !isNote(task) && !isLog(task) && !isDraft(task)), [tasks])
+  const planTasks = useMemo(() => tasks.filter(isPlan), [tasks])
   const notes = useMemo(() => sortNotes(tasks.filter(isNote)), [tasks])
   const drafts = useMemo(() => sortNotes(tasks.filter(isDraft)), [tasks])
+  const citedIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const task of planTasks) {
+      for (const id of task.refs) ids.add(id)
+    }
+    return ids
+  }, [planTasks])
+  const pageLinks = useMemo(() => {
+    if (!openTaskRecord || isNote(openTaskRecord) || isLog(openTaskRecord)) return null
+    const outgoing = isPlan(openTaskRecord)
+      ? openTaskRecord.refs.flatMap((id) => {
+          const task = tasks.find((item) => item.id === id)
+          return task && isLinkable(task) ? [refItem(task)] : []
+        })
+      : []
+    return {
+      categories: categories.map((item) => ({ id: item.id, label: categoryName(categories, item.id) })),
+      outgoing,
+      incoming: tasks.filter((task) => isPlan(task) && task.refs.includes(openTaskRecord.id)).map(refItem),
+      outgoingChoices: tasks
+        .filter((task) => isLinkable(task) && task.id !== openTaskRecord.id && !openTaskRecord.refs.includes(task.id))
+        .map(refItem),
+      incomingChoices: tasks
+        .filter((task) => isPlan(task) && task.id !== openTaskRecord.id && !task.refs.includes(openTaskRecord.id))
+        .map(refItem),
+    }
+  }, [categories, openTaskRecord, tasks])
   const log = tasks.find(isLog) ?? null
 
   useEffect(() => {
@@ -587,7 +692,7 @@ export default function App() {
                 {surface === 'notes' ? (
                   <NoteList notes={notes} onOpen={openNote} onCreate={addNote} />
                 ) : surface === 'drafts' ? (
-                  <DraftBoard drafts={drafts} flow={draftFlow} onOpen={openNote} onCreate={addDraft} />
+                  <DraftBoard drafts={drafts} flow={draftFlow} citedIds={citedIds} onOpen={openNote} onCreate={addDraft} />
                 ) : surface === 'logs' ? (
                   log ? (
                     <LogPage
@@ -664,11 +769,22 @@ export default function App() {
               categories={categories}
               parentTitle={isDraft(openTaskRecord) ? '草稿本' : isNote(openTaskRecord) ? '感想' : '项目计划'}
               variant={isDraft(openTaskRecord) ? 'draft' : isNote(openTaskRecord) ? 'note' : 'task'}
+              links={
+                pageLinks && {
+                  ...pageLinks,
+                  onOpen: openLinked,
+                  onAddOutgoing: (id) => setTasks((current) => addTaskRef(current, openTaskRecord.id, id)),
+                  onRemoveOutgoing: (id) => setTasks((current) => removeTaskRef(current, openTaskRecord.id, id)),
+                  onAddIncoming: (id) => setTasks((current) => addTaskRef(current, id, openTaskRecord.id)),
+                  onRemoveIncoming: (id) => setTasks((current) => removeTaskRef(current, id, openTaskRecord.id)),
+                  onPromote: promoteDraft,
+                }
+              }
               autoFocusTitle={creatingId === openTaskRecord.id}
               expanded={expanded}
               onToggleExpand={() => setExpanded((current) => !current)}
               onChange={(patch) => patchTask(openTaskRecord.id, patch)}
-              onBack={closeDrawer}
+              onBack={goBack}
               onDelete={() => removeTask(openTaskRecord.id)}
             />
           )}

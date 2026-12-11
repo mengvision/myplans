@@ -3,6 +3,7 @@ import { BackIcon, CollapseIcon, DownloadIcon, ExpandIcon, ShareIcon, TrashIcon 
 import { SharePanel } from './SharePanel'
 import { CategoryChoices } from './CategoryChoices'
 import { PageEditor } from './PageEditor'
+import { PageLinks, type RefItem } from './PageLinks'
 import {
   categoryName,
   dueInfo,
@@ -19,6 +20,19 @@ type TaskPageProps = {
   categories: CategoryItem[]
   parentTitle: string
   variant?: 'task' | 'note' | 'draft'
+  links?: {
+    categories: { id: string; label: string }[]
+    outgoing: RefItem[]
+    incoming: RefItem[]
+    outgoingChoices: RefItem[]
+    incomingChoices: RefItem[]
+    onOpen: (id: string) => void
+    onAddOutgoing: (id: string) => void
+    onRemoveOutgoing: (id: string) => void
+    onAddIncoming: (id: string) => void
+    onRemoveIncoming: (id: string) => void
+    onPromote: (categoryId: string) => void
+  } | null
   autoFocusTitle: boolean
   expanded: boolean
   onToggleExpand: () => void
@@ -27,7 +41,7 @@ type TaskPageProps = {
   onDelete: () => void
 }
 
-export function TaskPage({ task, groups, categories, parentTitle, variant = 'task', autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
+export function TaskPage({ task, groups, categories, parentTitle, variant = 'task', links = null, autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
   const [tagDraft, setTagDraft] = useState('')
   const [shareOpen, setShareOpen] = useState(false)
   const shareAnchorRef = useRef<HTMLDivElement>(null)
@@ -159,7 +173,23 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
                 </form>
               </div>
             </div>
-          </div>
+            </div>
+          )}
+          {links && (variant === 'draft' || variant === 'task') && (
+            <PageLinks
+              variant={variant}
+              categories={links.categories}
+              outgoing={links.outgoing}
+              incoming={links.incoming}
+              outgoingChoices={links.outgoingChoices}
+              incomingChoices={links.incomingChoices}
+              onOpen={links.onOpen}
+              onAddOutgoing={links.onAddOutgoing}
+              onRemoveOutgoing={links.onRemoveOutgoing}
+              onAddIncoming={links.onAddIncoming}
+              onRemoveIncoming={links.onRemoveIncoming}
+              onPromote={links.onPromote}
+            />
           )}
           <PageEditor
             key={task.id}

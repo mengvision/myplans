@@ -66,6 +66,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-28',
     tags: ['设计', '购买'],
+    refs: [],
     body: `先把套餐、周期和发票抬头收成一屏，支付方式放到下一步。
 
 ## 待办
@@ -91,6 +92,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-26',
     tags: ['文案'],
+    refs: [],
     body: `三列：月付、年付、团队。年付先不要写「最划算」，等法务意见。
 
 | 方案 | 怎么写 |
@@ -106,6 +108,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-12-04',
     tags: ['设计'],
+    refs: [],
     body: '例会上没定。周三给两版：留在购买页，或单独做一个恢复页。',
   },
   {
@@ -115,6 +118,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-27',
     tags: ['研发'],
+    refs: [],
     body: `税号按 15 到 20 位校验。个人抬头不强制填税号。
 
 ## 待办
@@ -134,6 +138,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-26',
     tags: ['研发', '发布'],
+    refs: [],
     body: `写清谁能打开、会影响哪些用户，以及怎么关回去。
 
 ## 待办
@@ -148,6 +153,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-12-02',
     tags: ['数据'],
+    refs: [],
     body: '先对齐购买成功、续费失败、发票提交这三件事的名字，再谈报表。',
   },
   {
@@ -157,6 +163,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-12-10',
     tags: ['文案'],
+    refs: [],
     body: '三句话：原因、用户能做什么、人工入口在哪。',
   },
   {
@@ -166,6 +173,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-25',
     tags: ['研发'],
+    refs: [],
     body: '/buy 要去新购买页，并带上原来的套餐参数。今天需要看一眼。',
   },
   {
@@ -175,6 +183,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-18',
     tags: ['研究'],
+    refs: [],
     body: `五个人里有四个人没找到发票入口。放在购买页底部还不够，要进到摘要区。
 
 ## 待办
@@ -189,6 +198,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-29',
     tags: ['设计'],
+    refs: [],
     body: '不要只留一个转圈。一秒后说明「还在向支付渠道确认」。',
   },
   {
@@ -198,6 +208,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-24',
     tags: ['合规'],
+    refs: [],
     body: '已经逾期。需要书面意见：年付优惠能不能写节省的金额。',
   },
   {
@@ -207,6 +218,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-11-15',
     tags: ['文案'],
+    refs: [],
     body: '已定稿。如果权益名称再改，要回到这张表一起改。',
   },
   {
@@ -216,6 +228,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-12-08',
     tags: ['设计'],
+    refs: [],
     body: '主按钮只有一个：去支付。发票和协议收成文字链。',
   },
   {
@@ -225,6 +238,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-12-06',
     tags: ['研发'],
+    refs: [],
     body: '支付成功但订单没开通，超过五分钟就要告警。',
   },
   {
@@ -234,6 +248,7 @@ export const seedTasks: Task[] = [
     category: 'work',
     due: '2026-12-01',
     tags: ['文案'],
+    refs: [],
     body: '提前三天发送。主题里不写「最后机会」。',
   },
 ]
@@ -275,11 +290,17 @@ export function normalizeTask(value: unknown): Task | null {
     due: value.due,
     tags: value.tags.slice(),
     body,
+    refs: refList(value.refs),
   }
 }
 
 export function cloneTasks(tasks: Task[]): Task[] {
   return structuredClone(tasks)
+}
+
+function refList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
 }
 
 function readStored(key: string): Task[] | null {

@@ -117,6 +117,12 @@ export function BoardView({
     setSlot(null)
   }
 
+  function releaseClick() {
+    window.setTimeout(() => {
+      skipClick.current = false
+    }, 0)
+  }
+
   useEffect(() => {
     if (!settledId) return
     const timer = window.setTimeout(() => setSettledId(null), 240)
@@ -126,7 +132,10 @@ export function BoardView({
   useEffect(() => {
     const clear = () => {
       dragId.current = null
-      clearSlot()
+      slotRef.current = null
+      setSlot(null)
+      boardRef.current?.querySelectorAll('.is-dragging').forEach((node) => node.classList.remove('is-dragging'))
+      releaseClick()
     }
     window.addEventListener('dragend', clear)
     return () => window.removeEventListener('dragend', clear)
@@ -157,6 +166,7 @@ export function BoardView({
               const home = index >= 0 ? (items[index + 1]?.id ?? null) : undefined
               dragId.current = null
               clearSlot()
+              releaseClick()
               if (id && home !== target.beforeId) setSettledId(id)
               if (id) onMove(id, target.columnId, target.beforeId)
             }}
@@ -201,9 +211,7 @@ export function BoardView({
                         }}
                         onDragEnd={(event) => {
                           event.currentTarget.classList.remove('is-dragging')
-                          window.setTimeout(() => {
-                            skipClick.current = false
-                          }, 0)
+                          releaseClick()
                         }}
                         onDragOver={(event) => {
                           event.preventDefault()
@@ -215,7 +223,11 @@ export function BoardView({
                           aim({ columnId: column.id, beforeId: next ? next.id : null })
                         }}
                         onClick={() => {
-                          if (skipClick.current || editing) return
+                          if (editing) return
+                          if (skipClick.current) {
+                            skipClick.current = false
+                            return
+                          }
                           onOpen(task.id)
                         }}
                         onKeyDown={(event) => {

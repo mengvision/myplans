@@ -9,11 +9,12 @@ const papers = ['#fffdf8', '#fbf6ea', '#f4efe4', '#f7f3ea', '#eef3ee', '#f8f1ea'
 type DraftBoardProps = {
   drafts: Task[]
   flow: 'row' | 'column'
+  citedIds: ReadonlySet<string>
   onOpen: (id: string) => void
   onCreate: () => void
 }
 
-export function DraftBoard({ drafts, flow, onOpen, onCreate }: DraftBoardProps) {
+export function DraftBoard({ drafts, flow, citedIds, onOpen, onCreate }: DraftBoardProps) {
   const [views, setViews] = useState<Record<string, CardView>>(readViews)
 
   function setView(id: string, view: CardView) {
@@ -68,7 +69,10 @@ export function DraftBoard({ drafts, flow, onOpen, onCreate }: DraftBoardProps) 
                 </button>
               </div>
               <button type="button" className="draft-open" aria-label={`打开${title}`}>
-                <span className="draft-date">{draft.due ? formatDue(draft.due) : '未标日期'}</span>
+                <span className="draft-date">
+                  {draft.due ? formatDue(draft.due) : '未标日期'}
+                  {citedIds.has(draft.id) && <span className="draft-cited"> · 被引用</span>}
+                </span>
                 <span className="draft-title">{title}</span>
               </button>
               {mode === 'full' && draft.body.trim() !== '' && <div className="markdown draft-copy">{draftBlocks(draft.body)}</div>}

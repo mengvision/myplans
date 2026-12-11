@@ -25,6 +25,7 @@ export type StoredTask = {
   due: string
   tags: string[]
   body: string
+  refs: string[]
 }
 
 export type StoredGroup = {
@@ -106,7 +107,7 @@ export function parseTasks(value: unknown): StoredTask[] {
     seen.add(task.id)
     tasks.push(task)
   }
-  return tasks
+  return sanitizeStoredRefs(tasks)
 }
 
 export function parseGroups(value: unknown): StoredGroup[] {
@@ -198,6 +199,9 @@ function createStore(file: string): TaskStore {
   if (!columns.some((column) => column.name === 'category')) {
     db.exec(`ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT 'work'`)
   }
+  if (!columns.some((column) => column.name === 'refs')) {
+    db.exec(`ALTER TABLE tasks ADD COLUMN refs TEXT NOT NULL DEFAULT '[]'`)
+  }
   db.exec(`UPDATE tasks SET status = 'plan' WHERE status = 'todo'`)
   db.exec(`UPDATE tasks SET status = 'doing' WHERE status = 'review'`)
 
@@ -207,12 +211,12 @@ function createStore(file: string): TaskStore {
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   )
   const readTasks = db.prepare(
-    `SELECT id, title, status, due, tags, body, category
+    `SELECT id, title, status, due, tags, body, category, refs
      FROM tasks ORDER BY position ASC, id ASC`,
   )
   const insertTask = db.prepare(
-    `INSERT INTO tasks (id, title, status, priority, assignee_id, due, tags, body, category, position)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO tasks (id, title, status, priority, assignee_id, due, tags, body, category, position, refs)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const readGroups = db.prepare(`SELECT id, name, color FROM groups ORDER BY position ASC, id ASC`)
   const insertGroup = db.prepare(`INSERT INTO groups (id, name, color, position) VALUES (?, ?, ?, ?)`)
@@ -221,7 +225,7 @@ function createStore(file: string): TaskStore {
   const readShare = db.prepare(`SELECT task_id, token, code, enabled, updated_at FROM shares WHERE task_id = ?`)
   const readShareByToken = db.prepare(
     `SELECT s.task_id, s.token, s.code, s.enabled, s.updated_at,
-            t.id, t.title, t.status, t.due, t.tags, t.body, t.category
+            t.id, t.title, t.status, t.due, t.tags, t.body, t.category, t.refs
      FROM shares s
      JOIN tasks t ON t.id = s.task_id
      WHERE s.token = ?`,
@@ -291,6 +295,7 @@ function createStore(file: string): TaskStore {
             task.body,
             task.category,
             position,
+            JSON.stringify(task.refs),
           )
         })
         writeMeta.run()
@@ -424,7 +429,7 @@ function createStore(file: string): TaskStore {
 
 function parseTask(value: unknown): StoredTask {
   if (!isRecord(value)) throw new RejectedTasks('数据格式不正确')
-  const { id, title, status, category, due, tags, body } = value
+  const { id, title, status, category, due, tags, body, refs } = value
   const mapped = mapStatus(status)
   if (typeof id !== 'string' || id.trim() === '') throw new RejectedTasks('数据格式不正确')
   if (typeof title !== 'string') throw new RejectedTasks('数据格式不正确')
@@ -439,7 +444,39 @@ function parseTask(value: unknown): StoredTask {
     due,
     tags: stringList(tags),
     body,
+    refs: parseRefList(refs),
   }
+}
+
+function sanitizeStoredRefs(tasks: StoredTask[]): StoredTask[] {
+  const linkable = new Set(tasks.filter((task) => task.category === 'draft' || isStoredPlan(task.category)).map((task) => task.id))
+  return tasks.map((task) => {
+    if (!isStoredPlan(task.category)) return task.refs.length === 0 ? task : { ...task, refs: [] }
+    const seen = new Set<string>()
+    const refs: string[] = []
+    for (const id of task.refs) {
+      if (id === task.id || seen.has(id) || !linkable.has(id)) continue
+      seen.add(id)
+      refs.push(id)
+    }
+    if (refs.length === task.refs.length && refs.every((id, index) => id === task.refs[index])) return task
+    return { ...task, refs }
+  })
+}
+
+function isStoredPlan(category: string): boolean {
+  return category !== 'note' && category !== 'log' && category !== 'draft'
+}
+
+function parseRefList(value: unknown): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new RejectedTasks('数据格式不正确')
+  const refs: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '' || item.length > 200) throw new RejectedTasks('数据格式不正确')
+    refs.push(item)
+  }
+  return refs
 }
 
 const SHARE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -477,6 +514,18 @@ function rowToTask(row: Record<string, unknown>): StoredTask {
     due: text(row.due),
     tags,
     body: text(row.body),
+    refs: readRefs(row.refs),
+  }
+}
+
+function readRefs(value: unknown): string[] {
+  if (typeof value !== 'string' || value === '') return []
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  } catch {
+    return []
   }
 }
 

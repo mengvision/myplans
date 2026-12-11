@@ -7,6 +7,7 @@ import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/classic.css'
 import '../codeBlock.css'
 import { codeMirrorTheme, useCodeStyle } from '../codeStyle'
+import { captureClipboard, pastedText } from '../pasteSource'
 import { markdownSlash } from './markdownSlash'
 import { OutlineRail } from './OutlineRail'
 import { typoraMarks } from './typoraMarks'
@@ -34,6 +35,8 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
   const sourceRef = useRef<HTMLTextAreaElement>(null)
   const [source, setSource] = useState(false)
   const [sourceText, setSourceText] = useState(initial)
+  const textRef = useRef(initial)
+  const placeCaret = useRef<number | null>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -97,8 +100,39 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
   }, [])
 
   useEffect(() => {
+    textRef.current = sourceText
+  }, [sourceText])
+
+  useEffect(() => {
     if (source) sourceRef.current?.focus()
   }, [source])
+
+  useEffect(() => {
+    const node = sourceRef.current
+    const pos = placeCaret.current
+    if (!source || !node || pos == null) return
+    placeCaret.current = null
+    node.focus()
+    node.selectionStart = node.selectionEnd = pos
+  }, [source, sourceText])
+
+  function acceptTransfer(data: DataTransfer, start: number, end: number) {
+    const base = textRef.current
+    const captured = captureClipboard(data)
+    void pastedText(captured).then((text) => {
+      if (!text) return
+      const current = textRef.current
+      const same = current === base
+      const node = sourceRef.current
+      const at = same ? start : (node?.selectionStart ?? current.length)
+      const to = same ? end : (node?.selectionEnd ?? at)
+      const next = `${current.slice(0, at)}${text}${current.slice(to)}`
+      textRef.current = next
+      placeCaret.current = at + text.length
+      setSourceText(next)
+      notify.current?.(next)
+    })
+  }
 
   function showSource() {
     const crepe = crepeRef.current
@@ -137,7 +171,16 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
   )
 
   return (
-    <div ref={rememberHost} className={source ? 'typora-shell is-source' : readOnly ? 'typora-shell is-readonly' : 'typora-shell'}>
+    <div
+      ref={rememberHost}
+      className={source ? 'typora-shell is-source' : readOnly ? 'typora-shell is-readonly' : 'typora-shell'}
+      onClick={(event) => {
+        const link = event.target instanceof Element ? event.target.closest('a') : null
+        if (!(link instanceof HTMLAnchorElement) || !link.pathname.startsWith('/media/')) return
+        event.preventDefault()
+        window.open(link.href, '_blank', 'noopener')
+      }}
+    >
       <Milkdown />
       {source && (
         <textarea
@@ -147,8 +190,26 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
           spellCheck={false}
           value={sourceText}
           onChange={(event) => {
+            textRef.current = event.target.value
             setSourceText(event.target.value)
             notify.current?.(event.target.value)
+          }}
+          onDragOver={(event) => {
+            if (![...event.dataTransfer.types].includes('Files')) return
+            event.preventDefault()
+          }}
+          onDrop={(event) => {
+            if (event.dataTransfer.files.length === 0 && !event.dataTransfer.types.includes('text/uri-list')) return
+            event.preventDefault()
+            const node = event.currentTarget
+            acceptTransfer(event.dataTransfer, node.selectionStart ?? textRef.current.length, node.selectionEnd ?? node.selectionStart ?? textRef.current.length)
+          }}
+          onPaste={(event) => {
+            event.preventDefault()
+            const node = event.currentTarget
+            const start = node.selectionStart ?? textRef.current.length
+            const end = node.selectionEnd ?? start
+            acceptTransfer(event.clipboardData, start, end)
           }}
         />
       )}

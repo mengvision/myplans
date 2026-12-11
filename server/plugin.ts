@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 import { handleAuth, requireAccess } from './auth.ts'
+import { handleMedia } from './media.ts'
 import { handleShare } from './shares.ts'
 
 type Next = (error?: unknown) => void
@@ -27,6 +28,15 @@ export function tasksApi(): Plugin {
   async function handle(req: IncomingMessage, res: ServerResponse, next: Next) {
     if (await handleAuth(req, res)) return
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+    if (pathname === '/api/media' || pathname === '/api/media/import') {
+      if (!requireAccess(req, res)) return
+      await handleMedia(req, res)
+      return
+    }
+    if (pathname.startsWith('/media/')) {
+      await handleMedia(req, res)
+      return
+    }
     const ownerApi =
       pathname === '/api/tasks' ||
       pathname === '/api/groups' ||
