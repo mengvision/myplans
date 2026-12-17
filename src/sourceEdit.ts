@@ -421,18 +421,106 @@ function isWordChar(char: string): boolean {
   return /[\p{L}\p{N}_]/u.test(char)
 }
 
+type Span = { start: number; end: number; word: boolean }
+
+let segmenter: Intl.Segmenter | null | undefined
+
+function wordSegmenter(): Intl.Segmenter | null {
+  if (segmenter !== undefined) return segmenter
+  try {
+    segmenter = new Intl.Segmenter(undefined, { granularity: 'word' })
+  } catch {
+    segmenter = null
+  }
+  return segmenter
+}
+
+function allSpans(line: string): Span[] {
+  if (!line) return []
+  const tool = wordSegmenter()
+  if (!tool) return fallbackSpans(line)
+  const spans: Span[] = []
+  for (const part of tool.segment(line)) {
+    const start = part.index
+    const end = start + part.segment.length
+    if (end <= start) continue
+    spans.push({ start, end, word: part.isWordLike === true })
+  }
+  return spans
+}
+
+function wordSpans(line: string): Span[] {
+  return allSpans(line).filter((span) => span.word)
+}
+
+function fallbackSpans(line: string): Span[] {
+  const spans: Span[] = []
+  let index = 0
+  while (index < line.length) {
+    const start = index
+    const word = isWordChar(line[index] ?? '')
+    const space = /\s/u.test(line[index] ?? '')
+    const step = line.codePointAt(index)! > 0xffff ? 2 : 1
+    index += step
+    if (word) {
+      while (index < line.length && isWordChar(line[index] ?? '')) index += line.codePointAt(index)! > 0xffff ? 2 : 1
+      spans.push({ start, end: index, word: true })
+    } else if (space) {
+      while (index < line.length && /\s/u.test(line[index] ?? '')) index += line.codePointAt(index)! > 0xffff ? 2 : 1
+      spans.push({ start, end: index, word: false })
+    } else {
+      while (index < line.length && !isWordChar(line[index] ?? '') && !/\s/u.test(line[index] ?? '')) index += line.codePointAt(index)! > 0xffff ? 2 : 1
+      spans.push({ start, end: index, word: false })
+    }
+  }
+  return spans
+}
+
 export function wordBounds(line: string, column: number): [number, number] {
   if (line.length === 0) return [column, column]
-  let index = Math.max(0, Math.min(column, line.length))
-  if (index === line.length || !isWordChar(line[index] ?? '')) {
-    if (index > 0 && isWordChar(line[index - 1] ?? '')) index -= 1
-    else return [column, column]
+  const index = Math.max(0, Math.min(column, line.length))
+  const spans = wordSpans(line)
+  const inside = spans.find((span) => index >= span.start && index < span.end)
+  if (inside) return [inside.start, inside.end]
+  const prev = [...spans].reverse().find((span) => span.end === index)
+  if (prev) return [prev.start, prev.end]
+  return [index, index]
+}
+
+export function tokenBounds(line: string, column: number): [number, number] {
+  if (line.length === 0) return [0, 0]
+  const index = Math.max(0, Math.min(column, line.length - 1))
+  for (const span of allSpans(line)) {
+    if (index < span.start || index >= span.end) continue
+    if (span.word || !/^\s+$/u.test(line.slice(span.start, span.end))) return [span.start, span.end]
+    break
   }
-  let start = index
-  let end = index + 1
-  while (start > 0 && isWordChar(line[start - 1] ?? '')) start -= 1
-  while (end < line.length && isWordChar(line[end] ?? '')) end += 1
-  return [start, end]
+  return wordBounds(line, column)
+}
+
+export function moveByWord(lines: string[], point: Point, dir: -1 | 1): Point {
+  if (lines.length === 0) return { line: 0, column: 0 }
+  const lineNo = Math.max(0, Math.min(point.line, lines.length - 1))
+  const line = lines[lineNo] ?? ''
+  const column = Math.max(0, Math.min(point.column, line.length))
+  const spans = wordSpans(line)
+  if (dir > 0) {
+    const next = spans.find((span) => span.start > column)
+    if (next) return { line: lineNo, column: next.start }
+    if (lineNo < lines.length - 1) {
+      const following = lines[lineNo + 1] ?? ''
+      return { line: lineNo + 1, column: wordSpans(following)[0]?.start ?? 0 }
+    }
+    return { line: lineNo, column: line.length }
+  }
+  const prev = [...spans].reverse().find((span) => span.start < column)
+  if (prev) return { line: lineNo, column: prev.start }
+  if (lineNo > 0) {
+    const previous = lines[lineNo - 1] ?? ''
+    const last = wordSpans(previous).at(-1)
+    return { line: lineNo - 1, column: last ? last.start : 0 }
+  }
+  return { line: lineNo, column: 0 }
 }
 
 function selKey(sel: Sel): string {

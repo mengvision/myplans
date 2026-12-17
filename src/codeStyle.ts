@@ -16,6 +16,7 @@ type Palette = {
   gutter: string
   gutterText: string
   line: string
+  activeLine: string
   keyword: string
   control: string
   string: string
@@ -37,6 +38,7 @@ const light: Palette = {
   gutter: '#f3f3f3',
   gutterText: '#237893',
   line: '#f3f3f3',
+  activeLine: 'rgba(0, 0, 0, 0.05)',
   keyword: '#0000ff',
   control: '#af00db',
   string: '#a31515',
@@ -58,6 +60,7 @@ const dark: Palette = {
   gutter: '#1e1e1e',
   gutterText: '#858585',
   line: '#2a2d2e',
+  activeLine: 'rgba(255, 255, 255, 0.06)',
   keyword: '#569cd6',
   control: '#c586c0',
   string: '#ce9178',
@@ -134,7 +137,8 @@ export function codeMirrorTheme(style: CodeStyle) {
       '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
         backgroundColor: palette.selection,
       },
-      '.cm-activeLine': { backgroundColor: palette.line },
+      // 选区画在行背景下面，当前行用半透明底色，选中才透得出来
+      '.cm-activeLine': { backgroundColor: palette.activeLine },
       '.cm-gutters': { backgroundColor: palette.gutter, color: palette.gutterText, border: 'none' },
       '.cm-activeLineGutter': { backgroundColor: palette.line },
     },

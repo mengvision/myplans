@@ -451,7 +451,7 @@ function parseTask(value: unknown): StoredTask {
 function sanitizeStoredRefs(tasks: StoredTask[]): StoredTask[] {
   const linkable = new Set(tasks.filter((task) => task.category === 'draft' || isStoredPlan(task.category)).map((task) => task.id))
   return tasks.map((task) => {
-    if (!isStoredPlan(task.category)) return task.refs.length === 0 ? task : { ...task, refs: [] }
+    if (task.category === 'note' || task.category === 'log') return task.refs.length === 0 ? task : { ...task, refs: [] }
     const seen = new Set<string>()
     const refs: string[] = []
     for (const id of task.refs) {

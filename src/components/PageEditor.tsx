@@ -1,34 +1,51 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Crepe } from '@milkdown/crepe'
+import { editorViewCtx } from '@milkdown/kit/core'
 import { replaceAll } from '@milkdown/kit/utils'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/classic.css'
 import '../codeBlock.css'
 import { codeMirrorTheme, useCodeStyle } from '../codeStyle'
+import { matchPageChoices, pageIdFromHref, pageLink, pageSlash } from '../pageRef'
 import { captureClipboard, pastedText } from '../pasteSource'
 import { markdownSlash } from './markdownSlash'
+import { PageSlashMenu, type PageChoice } from './PageLinks'
 import { OutlineRail } from './OutlineRail'
 import { typoraMarks } from './typoraMarks'
+
+const noPages: PageChoice[] = []
+
+type SlashHit = { query: string; token: string; from: number; to: number; top: number; left: number }
 
 type PageEditorProps = {
   initial: string
   placeholder?: string
   onMarkdown?: (markdown: string) => void
+  onOpenPage?: (id: string) => void
+  pages?: PageChoice[]
   readOnly?: boolean
 }
 
-export function PageEditor({ initial, placeholder, onMarkdown, readOnly = false }: PageEditorProps) {
+export function PageEditor({ initial, placeholder, onMarkdown, onOpenPage, pages = noPages, readOnly = false }: PageEditorProps) {
   const style = useCodeStyle()
   return (
     <MilkdownProvider key={style}>
-      <CrepeBody style={style} initial={initial} placeholder={placeholder} onMarkdown={onMarkdown} readOnly={readOnly} />
+      <CrepeBody
+        style={style}
+        initial={initial}
+        placeholder={placeholder}
+        onMarkdown={onMarkdown}
+        onOpenPage={onOpenPage}
+        pages={pages}
+        readOnly={readOnly}
+      />
     </MilkdownProvider>
   )
 }
 
-function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }: PageEditorProps & { style: ReturnType<typeof useCodeStyle> }) {
+function CrepeBody({ style, initial, placeholder, onMarkdown, onOpenPage, pages = noPages, readOnly = false }: PageEditorProps & { style: ReturnType<typeof useCodeStyle> }) {
   const initialRef = useRef(initial)
   const notify = useRef(onMarkdown)
   const crepeRef = useRef<Crepe | null>(null)
@@ -37,11 +54,180 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
   const [sourceText, setSourceText] = useState(initial)
   const textRef = useRef(initial)
   const placeCaret = useRef<number | null>(null)
+  const sourceMode = useRef(false)
+  const openPage = useRef(onOpenPage)
+  const pagesRef = useRef(pages)
+  const placeLink = useRef<(markdown: string, from: number, to: number) => void>(() => {})
+  const slashRef = useRef<SlashHit | null>(null)
+  const dismissed = useRef('')
   const [host, setHost] = useState<HTMLElement | null>(null)
+  const [slash, setSlash] = useState<SlashHit | null>(null)
+  const [slashIndex, setSlashIndex] = useState(0)
 
   useEffect(() => {
     notify.current = onMarkdown
   }, [onMarkdown])
+
+  useEffect(() => {
+    openPage.current = onOpenPage
+  }, [onOpenPage])
+
+  useEffect(() => {
+    sourceMode.current = source
+  }, [source])
+
+  useEffect(() => {
+    pagesRef.current = pages
+  }, [pages])
+
+  useEffect(() => {
+    slashRef.current = slash
+  }, [slash])
+
+  useEffect(() => {
+    placeLink.current = (markdown, from, to) => {
+      const parsed = /^\[([^\]]*)\]\(([^)\s]+)\)$/.exec(markdown.trim())
+      const token = markdown.trim()
+      if (sourceMode.current) {
+        const current = textRef.current
+        const start = clamp(from, 0, current.length)
+        const end = clamp(to, start, current.length)
+        const piece = surround(current, start, end, token)
+        const next = `${current.slice(0, start)}${piece}${current.slice(end)}`
+        textRef.current = next
+        placeCaret.current = start + piece.length
+        setSourceText(next)
+        notify.current?.(next)
+        return
+      }
+      const crepe = crepeRef.current
+      if (!crepe) return
+      try {
+        crepe.editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const state = view.state
+          const range =
+            from >= 0 && to >= from && to <= state.doc.content.size
+              ? { from, to }
+              : { from: state.selection.from, to: state.selection.to }
+          const before = range.from > 0 ? state.doc.textBetween(Math.max(0, range.from - 1), range.from) : ''
+          const after = range.to < state.doc.content.size ? state.doc.textBetween(range.to, Math.min(state.doc.content.size, range.to + 1)) : ''
+          const lead = before !== '' && !/\s/.test(before) ? ' ' : ''
+          const trail = after === '' || !/\s/.test(after) ? ' ' : ''
+          const mark = state.schema.marks.link
+          const label = parsed?.[1] || parsed?.[2] || token
+          const href = parsed?.[2]
+          if (!parsed || !mark || !href) {
+            view.dispatch(state.tr.insertText(`${lead}${token}${trail}`, range.from, range.to).scrollIntoView())
+            view.focus()
+            return
+          }
+          const link = state.schema.text(label, [mark.create({ href, title: null })])
+          const nodes = [...(lead ? [state.schema.text(lead)] : []), link, ...(trail ? [state.schema.text(trail)] : [])]
+          try {
+            view.dispatch(state.tr.replaceWith(range.from, range.to, nodes).scrollIntoView())
+          } catch {
+            view.dispatch(state.tr.insertText(`${lead}${token}${trail}`, range.from, range.to).scrollIntoView())
+          }
+          view.focus()
+        })
+      } catch {
+        return
+      }
+    }
+  }, [source])
+
+  useEffect(() => {
+    if (readOnly) return
+    function publish(next: SlashHit | null) {
+      const prev = slashRef.current
+      if (
+        prev?.query === next?.query &&
+        prev?.from === next?.from &&
+        prev?.to === next?.to &&
+        prev?.top === next?.top &&
+        prev?.left === next?.left
+      ) {
+        return
+      }
+      if (prev?.query !== next?.query) setSlashIndex(0)
+      slashRef.current = next
+      setSlash(next)
+    }
+    function sync() {
+      const active = document.activeElement
+      if (!(active instanceof Element) || !active.closest('.typora-shell')) {
+        publish(null)
+        return
+      }
+      if (sourceMode.current) {
+        const node = sourceRef.current
+        if (!node || document.activeElement !== node) {
+          publish(null)
+          return
+        }
+        const caret = node.selectionStart ?? 0
+        const before = node.value.slice(0, caret)
+        const found = pageSlash(before)
+        if (!found || inFence(before, found.from) || dismissed.current === before.slice(found.from)) {
+          if (!found) dismissed.current = ''
+          publish(null)
+          return
+        }
+        const point = caretPoint(node)
+        const token = before.slice(found.from)
+        publish({
+          query: found.query,
+          token,
+          from: found.from,
+          to: caret,
+          top: Math.round(point.top),
+          left: Math.min(Math.round(point.left), window.innerWidth - 280),
+        })
+        return
+      }
+      const crepe = crepeRef.current
+      if (!crepe) return
+      try {
+        crepe.editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          if (!view.hasFocus() || !view.state.selection.empty) {
+            publish(null)
+            return
+          }
+          const head = view.state.selection.$head
+          if (!head.parent.isTextblock || head.parent.type.name === 'code_block') {
+            publish(null)
+            return
+          }
+          const before = head.parent.textBetween(0, head.parentOffset)
+          const found = pageSlash(before)
+          if (!found || dismissed.current === before.slice(found.from)) {
+            if (!found) dismissed.current = ''
+            publish(null)
+            return
+          }
+          const coords = view.coordsAtPos(head.pos)
+          publish({
+            query: found.query,
+            token: before.slice(found.from),
+            from: head.start() + found.from,
+            to: head.pos,
+            top: Math.round(coords.bottom + 6),
+            left: Math.min(Math.round(coords.left), window.innerWidth - 280),
+          })
+        })
+      } catch {
+        publish(null)
+      }
+    }
+    document.addEventListener('selectionchange', sync)
+    document.addEventListener('keyup', sync)
+    return () => {
+      document.removeEventListener('selectionchange', sync)
+      document.removeEventListener('keyup', sync)
+    }
+  }, [readOnly])
 
   function rememberHost(node: HTMLDivElement | null) {
     const page = node?.closest('article.page')
@@ -73,7 +259,7 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
           ? {}
           : {
               [Crepe.Feature.Placeholder]: {
-                text: placeholder ?? '输入 / 补上 Markdown 符号',
+                text: placeholder ?? '输入 / 补上 Markdown 符号，输入 /page 插入页面',
               },
               [Crepe.Feature.BlockEdit]: {
                 textGroup: null,
@@ -157,6 +343,16 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
     setSource(false)
   }
 
+  function pickSlash(id: string) {
+    const hit = slashRef.current
+    const choice = pagesRef.current.find((item) => item.id === id)
+    if (!hit || !choice) return
+    dismissed.current = ''
+    slashRef.current = null
+    setSlash(null)
+    placeLink.current(pageLink(choice.id, choice.label), hit.from, hit.to)
+  }
+
   const toggle = readOnly ? null : (
     <button
       type="button"
@@ -174,11 +370,50 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
     <div
       ref={rememberHost}
       className={source ? 'typora-shell is-source' : readOnly ? 'typora-shell is-readonly' : 'typora-shell'}
-      onClick={(event) => {
+      onKeyDownCapture={(event) => {
+        const hit = slashRef.current
+        if (!hit || event.nativeEvent.isComposing) return
+        const shown = matchPageChoices(hit.query, pagesRef.current)
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (shown.length === 0) return
+          setSlashIndex((index) => {
+            const step = event.key === 'ArrowDown' ? 1 : -1
+            return (index + step + shown.length) % shown.length
+          })
+          return
+        }
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault()
+          event.stopPropagation()
+          const choice = shown[Math.min(slashIndex, Math.max(0, shown.length - 1))]
+          if (choice) pickSlash(choice.id)
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          dismissed.current = hit.token
+          slashRef.current = null
+          setSlash(null)
+        }
+      }}
+      onClickCapture={(event) => {
         const link = event.target instanceof Element ? event.target.closest('a') : null
-        if (!(link instanceof HTMLAnchorElement) || !link.pathname.startsWith('/media/')) return
+        if (!(link instanceof HTMLAnchorElement)) return
+        const href = link.getAttribute('href') ?? ''
+        if (link.pathname.startsWith('/media/') || href.startsWith('/media/')) {
+          event.preventDefault()
+          event.stopPropagation()
+          window.open(link.href, '_blank', 'noopener')
+          return
+        }
+        const pageId = pageIdFromHref(href || link.pathname)
+        if (!pageId) return
         event.preventDefault()
-        window.open(link.href, '_blank', 'noopener')
+        event.stopPropagation()
+        openPage.current?.(pageId)
       }}
     >
       <Milkdown />
@@ -215,6 +450,70 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, readOnly = false }
       )}
       {toggle ? (host ? createPortal(toggle, host) : toggle) : null}
       {host ? createPortal(<OutlineRail root={host} source={source} />, host) : null}
+      {slash &&
+        createPortal(
+          <PageSlashMenu
+            query={slash.query}
+            choices={pages}
+            active={slashIndex}
+            top={slash.top}
+            left={slash.left}
+            onHover={setSlashIndex}
+            onPick={pickSlash}
+          />,
+          document.body,
+        )}
     </div>
   )
+}
+
+function surround(text: string, from: number, to: number, token: string): string {
+  const before = from > 0 ? text[from - 1] : ''
+  const after = text[to] ?? ''
+  const lead = before && !/\s/.test(before) ? ' ' : ''
+  const trail = !after || !/\s/.test(after) ? ' ' : ''
+  return `${lead}${token}${trail}`
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function inFence(text: string, index: number): boolean {
+  let fence = ''
+  for (const line of text.slice(0, index).split('\n')) {
+    if (!/^\s*(```|~~~)/.test(line)) continue
+    const token = line.trim().startsWith('~~~') ? '~~~' : '```'
+    if (!fence) fence = token
+    else if (line.trim().startsWith(fence)) fence = ''
+  }
+  return fence !== ''
+}
+
+function caretPoint(node: HTMLTextAreaElement): { top: number; left: number } {
+  const style = getComputedStyle(node)
+  const mirror = document.createElement('div')
+  mirror.style.position = 'fixed'
+  mirror.style.visibility = 'hidden'
+  mirror.style.whiteSpace = 'pre-wrap'
+  mirror.style.overflowWrap = 'break-word'
+  mirror.style.top = '0'
+  mirror.style.left = '0'
+  for (const prop of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth'] as const) {
+    mirror.style[prop] = style[prop]
+  }
+  mirror.style.width = `${node.clientWidth}px`
+  mirror.textContent = node.value.slice(0, node.selectionStart ?? 0)
+  const mark = document.createElement('span')
+  mark.textContent = node.value.slice(node.selectionStart ?? 0) || '.'
+  mirror.append(mark)
+  document.body.append(mirror)
+  const host = node.getBoundingClientRect()
+  const origin = mirror.getBoundingClientRect()
+  const spot = mark.getBoundingClientRect()
+  mirror.remove()
+  return {
+    top: host.top + (spot.top - origin.top) - node.scrollTop + spot.height,
+    left: host.left + (spot.left - origin.left) - node.scrollLeft,
+  }
 }

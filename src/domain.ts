@@ -96,7 +96,7 @@ export function isLinkable(task: { category: string }): boolean {
 }
 
 export function cleanRefs(task: Pick<Task, 'id' | 'category' | 'refs'>, tasks: Pick<Task, 'id' | 'category'>[]): string[] {
-  if (!isPlan(task)) return []
+  if (!isLinkable(task)) return []
   const seen = new Set<string>()
   const refs: string[] = []
   for (const id of task.refs) {
@@ -118,20 +118,6 @@ export function sanitizeTaskRefs(tasks: Task[]): Task[] {
     return { ...task, refs }
   })
   return changed ? next : tasks
-}
-
-export function addTaskRef(tasks: Task[], ownerId: string, targetId: string): Task[] {
-  if (ownerId === targetId) return tasks
-  const owner = tasks.find((task) => task.id === ownerId)
-  const target = tasks.find((task) => task.id === targetId)
-  if (!owner || !target || !isPlan(owner) || !isLinkable(target) || owner.refs.includes(targetId)) return tasks
-  return tasks.map((task) => (task.id === ownerId ? { ...task, refs: [...task.refs, targetId] } : task))
-}
-
-export function removeTaskRef(tasks: Task[], ownerId: string, targetId: string): Task[] {
-  const owner = tasks.find((task) => task.id === ownerId)
-  if (!owner || !owner.refs.includes(targetId)) return tasks
-  return tasks.map((task) => (task.id === ownerId ? { ...task, refs: task.refs.filter((id) => id !== targetId) } : task))
 }
 
 export type MarkdownHeading = { level: number; text: string; line: number }

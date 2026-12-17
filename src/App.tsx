@@ -4,13 +4,13 @@ import { BoardView } from './components/BoardView'
 import { CategoryChoices } from './components/CategoryChoices'
 import { LogPage } from './components/LogPage'
 import { DraftBoard } from './components/DraftBoard'
-import { type RefItem } from './components/PageLinks'
+import { type PageChoice } from './components/PageLinks'
 import { NoteList } from './components/NoteList'
 import { TableView } from './components/TableView'
 import { TaskPage } from './components/TaskPage'
 import {
   categoryName,
-  addTaskRef,
+  cleanRefs,
   createTask,
   defaultCategories,
   defaultGroups,
@@ -24,7 +24,6 @@ import {
   isLog,
   isNote,
   isPlan,
-  removeTaskRef,
   sanitizeTaskRefs,
   logCategory,
   noteCategory,
@@ -41,6 +40,7 @@ import {
   type Status,
   type Task,
 } from './domain'
+import { pageIdsIn, stripPageLink } from './pageRef'
 import { loadTasks, saveCategories, saveGroups, saveTasks } from './persistence'
 import { BoardIcon, PlusIcon, SearchIcon, TableIcon } from './icons'
 
@@ -73,12 +73,12 @@ function readSurface(): Surface {
   return 'plans'
 }
 
-function refItem(task: Task): RefItem {
+function pageChoice(task: Task): PageChoice {
   const title = displayTitle(task)
   return {
     id: task.id,
-    title: title || (isDraft(task) ? '未命名草稿' : '未命名任务'),
-    kind: isDraft(task) ? 'draft' : 'plan',
+    label: title || (isDraft(task) ? '未命名草稿' : '未命名任务'),
+    hint: isDraft(task) ? '草稿' : '任务',
   }
 }
 
@@ -292,7 +292,16 @@ export default function App() {
   )
 
   const patchTask = useCallback((id: string, patch: Partial<Task>) => {
-    setTasks((current) => current.map((task) => (task.id === id ? { ...task, ...patch } : task)))
+    setTasks((current) => {
+      const next = current.map((task) => (task.id === id ? { ...task, ...patch } : task))
+      if (patch.body === undefined) return next
+      return next.map((task) => {
+        if (task.id !== id || !isLinkable(task)) return task
+        const refs = cleanRefs({ ...task, refs: pageIdsIn(task.body) }, next)
+        if (refs.length === task.refs.length && refs.every((ref, index) => ref === task.refs[index])) return task
+        return { ...task, refs }
+      })
+    })
   }, [])
 
   const moveTask = useCallback(
@@ -340,12 +349,18 @@ export default function App() {
       if (index < 0) return
       const task = tasks[index]
       if (draftSnapshot.current?.id === id) draftSnapshot.current = null
-      const affected = tasks.filter((item) => item.id !== id && item.refs.includes(id)).map((item) => ({ id: item.id, refs: item.refs }))
-      setTasks((current) =>
-        current
-          .filter((item) => item.id !== id)
-          .map((item) => (item.refs.includes(id) ? { ...item, refs: item.refs.filter((ref) => ref !== id) } : item)),
-      )
+      const affected = tasks
+        .filter((item) => item.id !== id && (item.refs.includes(id) || pageIdsIn(item.body).includes(id)))
+        .map((item) => ({ id: item.id, refs: item.refs, body: item.body }))
+      setTasks((current) => {
+        const kept = current.filter((item) => item.id !== id)
+        return kept.map((item) => {
+          if (!affected.some((entry) => entry.id === item.id)) return item
+          const body = stripPageLink(item.body, id)
+          const refs = isLinkable(item) ? cleanRefs({ ...item, refs: pageIdsIn(body) }, kept) : []
+          return { ...item, body, refs }
+        })
+      })
       setExpanded(false)
       setOpenId(null)
       setBackStack([])
@@ -356,7 +371,7 @@ export default function App() {
           setTasks((current) => {
             const restored = current.map((item) => {
               const previous = affected.find((entry) => entry.id === item.id)
-              return previous ? { ...item, refs: previous.refs } : item
+              return previous ? { ...item, refs: previous.refs, body: previous.body } : item
             })
             if (restored.some((item) => item.id === task.id)) return restored
             const next = restored.slice()
@@ -413,31 +428,16 @@ export default function App() {
   const drafts = useMemo(() => sortNotes(tasks.filter(isDraft)), [tasks])
   const citedIds = useMemo(() => {
     const ids = new Set<string>()
-    for (const task of planTasks) {
+    for (const task of tasks) {
+      if (!isLinkable(task)) continue
       for (const id of task.refs) ids.add(id)
     }
     return ids
-  }, [planTasks])
-  const pageLinks = useMemo(() => {
-    if (!openTaskRecord || isNote(openTaskRecord) || isLog(openTaskRecord)) return null
-    const outgoing = isPlan(openTaskRecord)
-      ? openTaskRecord.refs.flatMap((id) => {
-          const task = tasks.find((item) => item.id === id)
-          return task && isLinkable(task) ? [refItem(task)] : []
-        })
-      : []
-    return {
-      categories: categories.map((item) => ({ id: item.id, label: categoryName(categories, item.id) })),
-      outgoing,
-      incoming: tasks.filter((task) => isPlan(task) && task.refs.includes(openTaskRecord.id)).map(refItem),
-      outgoingChoices: tasks
-        .filter((task) => isLinkable(task) && task.id !== openTaskRecord.id && !openTaskRecord.refs.includes(task.id))
-        .map(refItem),
-      incomingChoices: tasks
-        .filter((task) => isPlan(task) && task.id !== openTaskRecord.id && !task.refs.includes(openTaskRecord.id))
-        .map(refItem),
-    }
-  }, [categories, openTaskRecord, tasks])
+  }, [tasks])
+  const pageChoices = useMemo(() => {
+    if (!openTaskRecord || isLog(openTaskRecord)) return []
+    return tasks.filter((task) => isLinkable(task) && task.id !== openTaskRecord.id).map(pageChoice)
+  }, [openTaskRecord, tasks])
   const log = tasks.find(isLog) ?? null
 
   useEffect(() => {
@@ -769,17 +769,16 @@ export default function App() {
               categories={categories}
               parentTitle={isDraft(openTaskRecord) ? '草稿本' : isNote(openTaskRecord) ? '感想' : '项目计划'}
               variant={isDraft(openTaskRecord) ? 'draft' : isNote(openTaskRecord) ? 'note' : 'task'}
-              links={
-                pageLinks && {
-                  ...pageLinks,
-                  onOpen: openLinked,
-                  onAddOutgoing: (id) => setTasks((current) => addTaskRef(current, openTaskRecord.id, id)),
-                  onRemoveOutgoing: (id) => setTasks((current) => removeTaskRef(current, openTaskRecord.id, id)),
-                  onAddIncoming: (id) => setTasks((current) => addTaskRef(current, id, openTaskRecord.id)),
-                  onRemoveIncoming: (id) => setTasks((current) => removeTaskRef(current, id, openTaskRecord.id)),
-                  onPromote: promoteDraft,
-                }
+              pages={pageChoices}
+              promote={
+                isDraft(openTaskRecord)
+                  ? {
+                      categories: categories.map((item) => ({ id: item.id, label: categoryName(categories, item.id) })),
+                      onPromote: promoteDraft,
+                    }
+                  : null
               }
+              onOpenPage={openLinked}
               autoFocusTitle={creatingId === openTaskRecord.id}
               expanded={expanded}
               onToggleExpand={() => setExpanded((current) => !current)}

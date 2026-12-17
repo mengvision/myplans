@@ -3,7 +3,7 @@ import { BackIcon, CollapseIcon, DownloadIcon, ExpandIcon, ShareIcon, TrashIcon 
 import { SharePanel } from './SharePanel'
 import { CategoryChoices } from './CategoryChoices'
 import { PageEditor } from './PageEditor'
-import { PageLinks, type RefItem } from './PageLinks'
+import { PromoteButton, type PageChoice } from './PageLinks'
 import {
   categoryName,
   dueInfo,
@@ -20,19 +20,12 @@ type TaskPageProps = {
   categories: CategoryItem[]
   parentTitle: string
   variant?: 'task' | 'note' | 'draft'
-  links?: {
+  pages?: PageChoice[]
+  promote?: {
     categories: { id: string; label: string }[]
-    outgoing: RefItem[]
-    incoming: RefItem[]
-    outgoingChoices: RefItem[]
-    incomingChoices: RefItem[]
-    onOpen: (id: string) => void
-    onAddOutgoing: (id: string) => void
-    onRemoveOutgoing: (id: string) => void
-    onAddIncoming: (id: string) => void
-    onRemoveIncoming: (id: string) => void
     onPromote: (categoryId: string) => void
   } | null
+  onOpenPage?: (id: string) => void
   autoFocusTitle: boolean
   expanded: boolean
   onToggleExpand: () => void
@@ -41,7 +34,7 @@ type TaskPageProps = {
   onDelete: () => void
 }
 
-export function TaskPage({ task, groups, categories, parentTitle, variant = 'task', links = null, autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
+export function TaskPage({ task, groups, categories, parentTitle, variant = 'task', pages = [], promote = null, onOpenPage, autoFocusTitle, expanded, onToggleExpand, onChange, onBack, onDelete }: TaskPageProps) {
   const [tagDraft, setTagDraft] = useState('')
   const [shareOpen, setShareOpen] = useState(false)
   const shareAnchorRef = useRef<HTMLDivElement>(null)
@@ -86,6 +79,7 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
           </button>
           {shareOpen && <SharePanel taskId={task.id} anchorRef={shareAnchorRef} onClose={() => setShareOpen(false)} />}
         </div>
+        {promote && <PromoteButton categories={promote.categories} onPromote={promote.onPromote} />}
         <button type="button" className="icon-btn danger page-delete" aria-label="删除" onClick={onDelete}>
           <TrashIcon />
         </button>
@@ -175,26 +169,12 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
             </div>
             </div>
           )}
-          {links && (variant === 'draft' || variant === 'task') && (
-            <PageLinks
-              variant={variant}
-              categories={links.categories}
-              outgoing={links.outgoing}
-              incoming={links.incoming}
-              outgoingChoices={links.outgoingChoices}
-              incomingChoices={links.incomingChoices}
-              onOpen={links.onOpen}
-              onAddOutgoing={links.onAddOutgoing}
-              onRemoveOutgoing={links.onRemoveOutgoing}
-              onAddIncoming={links.onAddIncoming}
-              onRemoveIncoming={links.onRemoveIncoming}
-              onPromote={links.onPromote}
-            />
-          )}
           <PageEditor
             key={task.id}
             initial={task.body}
-            placeholder={writing ? '想到什么就写。输入 / 补上 Markdown 符号' : undefined}
+            placeholder={writing ? '想到什么就写。输入 / 补上 Markdown 符号，输入 /page 插入页面' : undefined}
+            pages={pages}
+            onOpenPage={onOpenPage}
             onMarkdown={(body) => {
               bodyRef.current = body
               onChange({ body })

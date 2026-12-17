@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { shikiTheme, useCodeStyle } from '../codeStyle'
 import { markdownHeadings, type MarkdownHeading } from '../domain'
+import { pageIdFromHref } from '../pageRef'
 import { highlightLog, type LineToken } from '../logHighlight'
 import { captureClipboard, pastedText } from '../pasteSource'
 import {
@@ -15,6 +16,7 @@ import {
   indentLines,
   insertAtSels,
   insertBlank,
+  moveByWord,
   moveLines,
   orderPoints,
   pointAt,
@@ -24,6 +26,7 @@ import {
   selectAllOccurrences,
   selectNext,
   selectionsFromMatches,
+  tokenBounds,
   toggleComments,
   type Match,
   type Point,
@@ -649,10 +652,13 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
   }
 
   function moveCaret(sel: Sel, dir: -1 | 1, shift: boolean, command: boolean): Sel {
+    if (command) {
+      const head = moveByWord(lines, sel.head, dir)
+      return { anchor: shift ? sel.anchor : head, head, goal: visualColumn(lines[head.line] ?? '', head.column, shownColumns) }
+    }
     const line = lines[sel.head.line] ?? ''
     let column = sel.head.column + dir
     let lineNo = sel.head.line
-    if (command) column = dir < 0 ? skipWord(line, sel.head.column, -1) : skipWord(line, sel.head.column, 1)
     if (column < 0 && lineNo > 0) {
       lineNo -= 1
       column = lines[lineNo]?.length ?? 0
@@ -1144,6 +1150,7 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
           initialScroll={previewStart}
           jump={previewJump}
           endJump={previewEnd}
+          onOpenDoc={onOpenDoc}
           onReleaseEnd={() => setPreviewEnd(null)}
           onScroll={(node) => {
             place.current.preview = node.scrollTop
@@ -1184,6 +1191,29 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
                 pushCursorUndo()
                 applySels([...sels, { anchor: point, head: point, goal: visualColumn(lines[point.line] ?? '', point.column, shownColumns) }])
               }
+              imeRef.current?.focus({ preventScroll: true })
+              return
+            }
+            if (event.detail === 2) {
+              const cell = frameRef.current?.querySelector(`[data-line="${point.line}"] .log-cell`)
+              const probe = cell instanceof HTMLElement ? charIndexAt(cell, event.clientX, event.clientY) : point.column
+              const [from, to] = tokenBounds(lines[point.line] ?? '', probe)
+              const start = { line: point.line, column: from }
+              const end = { line: point.line, column: to }
+              setCarets([])
+              if (from === to) {
+                if (!event.shiftKey) setAnchor(point)
+                setCursor(point)
+              } else if (event.shiftKey) {
+                const origin = anchor ?? cursor
+                const forward = point.line > origin.line || (point.line === origin.line && probe >= origin.column)
+                setAnchor(origin)
+                setCursor(forward ? end : start)
+              } else {
+                setAnchor(start)
+                setCursor(end)
+              }
+              goal.current = visualColumn(lines[point.line] ?? '', to, shownColumns)
               imeRef.current?.focus({ preventScroll: true })
               return
             }
@@ -1323,10 +1353,13 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
                 if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                   event.preventDefault()
                   const dir = event.key === 'ArrowLeft' ? -1 : 1
+                  if (command) {
+                    moveTo(moveByWord(lines, cursor, dir), shift)
+                    return
+                  }
                   const line = lines[cursor.line] ?? ''
                   let column = cursor.column + dir
                   let lineNo = cursor.line
-                  if (command) column = dir < 0 ? skipWord(line, cursor.column, -1) : skipWord(line, cursor.column, 1)
                   if (column < 0 && lineNo > 0) {
                     lineNo -= 1
                     column = lines[lineNo]?.length ?? 0
@@ -1665,18 +1698,6 @@ function selectedText(lines: string[], anchor: Point | null, cursor: Point): str
   return chunks.join('\n')
 }
 
-function skipWord(line: string, column: number, dir: -1 | 1): number {
-  let index = column
-  if (dir < 0) {
-    while (index > 0 && /\s/.test(line[index - 1] ?? '')) index -= 1
-    while (index > 0 && !/\s/.test(line[index - 1] ?? '')) index -= 1
-    return index
-  }
-  while (index < line.length && !/\s/.test(line[index] ?? '')) index += 1
-  while (index < line.length && /\s/.test(line[index] ?? '')) index += 1
-  return index
-}
-
 const CELL_PAD = 20
 
 function isWide(code: number): boolean {
@@ -1809,6 +1830,34 @@ function wrapColumns(frame: HTMLElement, gutter: number): { columns: number; uni
   const inner = frame.clientWidth - pad - gutter - CELL_PAD
   if (unit <= 0 || inner <= 0) return { columns: 1, unit }
   return { columns: Math.max(1, Math.floor(inner / unit)), unit }
+}
+
+function charIndexAt(cell: HTMLElement, clientX: number, clientY: number): number {
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+  let offset = 0
+  let best = 0
+  let bestScore = Infinity
+  let node = walker.nextNode() as Text | null
+  while (node) {
+    for (let index = 0; index < node.data.length; ) {
+      const size = (node.data.codePointAt(index) ?? 0) > 0xffff ? 2 : 1
+      const range = document.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, Math.min(node.data.length, index + size))
+      const rect = range.getClientRects()[0]
+      const start = offset + index
+      index += size
+      if (!rect) continue
+      const score = Math.abs(clientY - (rect.top + rect.height / 2)) * 10000 + Math.abs(clientX - (rect.left + rect.width / 2))
+      if (score < bestScore) {
+        bestScore = score
+        best = start
+      }
+    }
+    offset += node.data.length
+    node = walker.nextNode() as Text | null
+  }
+  return best
 }
 
 function columnAt(cell: HTMLElement, clientX: number, clientY: number): number {
@@ -1980,6 +2029,7 @@ function LogPreview({
   initialScroll,
   jump,
   endJump,
+  onOpenDoc,
   onReleaseEnd,
   onScroll,
 }: {
@@ -1989,6 +2039,7 @@ function LogPreview({
   initialScroll: number
   jump: { id: number; line: number } | null
   endJump: { id: number } | null
+  onOpenDoc?: (id: string) => void
   onReleaseEnd: () => void
   onScroll: (node: HTMLElement) => void
 }) {
@@ -2125,6 +2176,14 @@ function LogPreview({
     <article
       ref={localRef}
       className="log-preview markdown"
+      onClick={(event) => {
+        const link = event.target instanceof Element ? event.target.closest('a') : null
+        if (!(link instanceof HTMLAnchorElement)) return
+        const pageId = pageIdFromHref(link.getAttribute('href') ?? link.pathname)
+        if (!pageId) return
+        event.preventDefault()
+        onOpenDoc?.(pageId)
+      }}
       onLoadCapture={(event) => {
         if (event.target instanceof HTMLImageElement) setLayoutTick((value) => value + 1)
       }}
