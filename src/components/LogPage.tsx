@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { shikiTheme, useCodeStyle } from '../codeStyle'
+import { DailyDownload } from './DailyDownload'
 import { markdownHeadings, type MarkdownHeading } from '../domain'
 import { pageIdFromHref } from '../pageRef'
 import { highlightLog, type LineToken } from '../logHighlight'
@@ -116,6 +117,10 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
   const [colors, setColors] = useState<LineToken[][]>([])
   const gutter = Math.max(3, String(lines.length).length) * 10 + 20
   const layout = useMemo(() => layoutLines(lines, shownColumns), [lines, shownColumns])
+  const findSpots = useMemo(
+    () => sourceFindSpots(found.matches, active, query, found.invalid, lines, offsets, layout, shownColumns),
+    [active, found.invalid, found.matches, layout, lines, offsets, query, shownColumns],
+  )
   const caretPoints = useMemo(() => [...carets.map((sel) => sel.head), cursor], [carets, cursor])
   const docHits = useMemo(() => {
     if (!findAll || !query) return []
@@ -1122,6 +1127,7 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
             )}
           </form>
           )}
+          <DailyDownload source={sourceText} />
           <button
             type="button"
             className="log-mode"
@@ -1142,6 +1148,7 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
           </button>
         </div>
       </div>
+      <div className="log-stage">
       {preview ? (
         <LogPreview
           source={sourceText}
@@ -1160,6 +1167,7 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
           }}
         />
       ) : (
+        <>
         <div
           className={wrap ? 'log-frame' : 'log-frame nowrap'}
           ref={frameRef}
@@ -1393,7 +1401,10 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
             />
           </div>
         </div>
+        <FindRuler hostRef={frameRef} spots={findSpots} />
+        </>
       )}
+      </div>
       {(preview ? previewAtEnd : sourceAtEnd) ? null : (
         <button type="button" className="log-end" aria-label="跳到页底" title="到底" onClick={jumpToEnd}>
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -2022,6 +2033,128 @@ function previewContentEnd(node: HTMLElement) {
   return Math.max(0, padTop + content - node.clientHeight)
 }
 
+type FindSpot = { y: number; current: boolean; index: number }
+type FindMark = { ratio: number; current: boolean; index: number }
+
+function sourceFindSpots(
+  matches: Match[],
+  active: number,
+  query: string,
+  invalid: boolean,
+  lines: string[],
+  offsets: number[],
+  layout: { tops: number[] },
+  columns: number,
+): FindSpot[] {
+  if (!query || invalid || matches.length === 0) return []
+  return matches.map((match, index) => {
+    const line = Math.min(match.line, Math.max(0, lines.length - 1))
+    const origin = offsets[line] ?? 0
+    const column = Math.max(0, match.start - origin)
+    const y = (layout.tops[line] ?? 0) + rowIndex(lines[line] ?? '', column, columns) * LINE
+    return { y, current: index === active, index }
+  })
+}
+
+function previewFindSpots(matches: Match[], active: number, blocks: Block[], tops: number[], padTop: number): FindSpot[] {
+  if (matches.length === 0) return []
+  return matches.map((match, index) => ({
+    y: padTop + previewMatchY(match, blocks, tops),
+    current: index === active,
+    index,
+  }))
+}
+
+function previewMatchY(match: Match, blocks: Block[], tops: number[]): number {
+  if (blocks.length === 0) return 0
+  let index = 0
+  for (let cursor = 0; cursor < blocks.length; cursor += 1) {
+    if ((blocks[cursor]?.line ?? 0) <= match.line) index = cursor
+    else break
+  }
+  const block = blocks[index]
+  const next = blocks[index + 1]
+  const start = tops[index] ?? 0
+  const end = tops[index + 1] ?? start
+  const span = Math.max(0, end - start)
+  if (!block || span === 0) return start
+  if (block.kind === 'list') {
+    const item = block.items.findIndex((entry) => entry.line === match.line)
+    if (item >= 0) return start + ((item + 0.5) / Math.max(1, block.items.length)) * span
+  }
+  const lastLine = next ? Math.max(block.line, next.line - 1) : block.line
+  const range = Math.max(1, lastLine - block.line)
+  const t = Math.min(1, Math.max(0, (match.line - block.line) / range))
+  return start + t * span
+}
+
+function packFindMarks(marks: FindMark[], viewHeight: number): FindMark[] {
+  if (marks.length === 0 || viewHeight < 1) return marks
+  const packed: FindMark[] = []
+  for (const mark of marks) {
+    const last = packed[packed.length - 1]
+    if (last && Math.abs(last.ratio - mark.ratio) * viewHeight < 2) {
+      if (mark.current || !last.current) packed[packed.length - 1] = mark.current ? mark : last
+      continue
+    }
+    packed.push(mark)
+  }
+  return packed
+}
+
+function sameFindMarks(left: FindMark[], right: FindMark[]): boolean {
+  if (left.length !== right.length) return false
+  return left.every((mark, index) => {
+    const other = right[index]
+    return other != null && mark.index === other.index && mark.current === other.current && Math.abs(mark.ratio - other.ratio) < 0.0005
+  })
+}
+
+function FindRuler({ hostRef, spots }: { hostRef: RefObject<HTMLElement | null>; spots: FindSpot[] }) {
+  const [inset, setInset] = useState({ bottom: 0, width: 12 })
+  const [marks, setMarks] = useState<FindMark[]>([])
+  useLayoutEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    const update = () => {
+      const width = host.offsetWidth - host.clientWidth
+      const height = Math.max(1, host.scrollHeight)
+      const nextInset = {
+        bottom: Math.max(0, host.offsetHeight - host.clientHeight),
+        width: width > 0 ? width : 12,
+      }
+      setInset((current) => (current.bottom === nextInset.bottom && current.width === nextInset.width ? current : nextInset))
+      const nextMarks = packFindMarks(
+        spots.map((spot) => ({
+          ratio: spot.y / height,
+          current: spot.current,
+          index: spot.index,
+        })),
+        host.clientHeight,
+      )
+      setMarks((current) => (sameFindMarks(current, nextMarks) ? current : nextMarks))
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(host)
+    const sheet = host.firstElementChild
+    if (sheet) observer.observe(sheet)
+    return () => observer.disconnect()
+  }, [hostRef, spots])
+  if (spots.length === 0 || marks.length === 0) return null
+  return (
+    <div className="log-find-ruler" style={{ bottom: inset.bottom, width: inset.width }} aria-hidden="true">
+      {marks.map((mark) => (
+        <span
+          key={mark.index}
+          className={mark.current ? 'log-find-tick current' : 'log-find-tick'}
+          style={{ top: `${Math.min(100, Math.max(0, mark.ratio * 100))}%` }}
+        />
+      ))}
+    </div>
+  )
+}
+
 function LogPreview({
   source,
   matches,
@@ -2062,7 +2195,12 @@ function LogPreview({
   const [view, setView] = useState(800)
   const [tail, setTail] = useState(0)
   const [layoutTick, setLayoutTick] = useState(0)
+  const [previewPad, setPreviewPad] = useState(20)
   const total = tops[tops.length - 1] ?? 0
+  const findSpots = useMemo(
+    () => previewFindSpots(matches, active, blocks, tops, previewPad),
+    [active, blocks, matches, previewPad, tops],
+  )
   let from = 0
   let hi = blocks.length
   while (from < hi) {
@@ -2160,6 +2298,13 @@ function LogPreview({
     setTail((current) => (Math.abs(current - next) < 2 ? current : next))
   }, [view])
 
+  useLayoutEffect(() => {
+    const node = localRef.current
+    if (!node) return
+    const padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0
+    setPreviewPad((current) => (Math.abs(current - padTop) < 0.5 ? current : padTop))
+  }, [matches, source, tail, total, view, layoutTick])
+
   useEffect(() => {
     const node = localRef.current
     if (!node) return
@@ -2173,6 +2318,7 @@ function LogPreview({
   }, [])
 
   return (
+    <>
     <article
       ref={localRef}
       className="log-preview markdown"
@@ -2213,6 +2359,8 @@ function LogPreview({
         ))}
       </div>
     </article>
+    <FindRuler hostRef={localRef} spots={findSpots} />
+    </>
   )
 }
 

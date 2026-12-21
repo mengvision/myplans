@@ -3,6 +3,7 @@ import { NodeSelection, Plugin, PluginKey } from '@milkdown/kit/prose/state'
 import type { EditorState } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
+import { sourceEditKey } from './typoraSource'
 
 const focusKey = new PluginKey<boolean>('typora-focus')
 
@@ -55,6 +56,7 @@ export const typoraMarks = $prose(
 function decorate(state: EditorState): DecorationSet | null {
   const line = findLine(state)
   if (!line) return null
+  const edit = sourceEditKey.getState(state)
   const widgets: Decoration[] = []
   if (line.node.type.name === 'hr') {
     widgets.push(symbol(line.pos, '---', -1))
@@ -74,7 +76,7 @@ function decorate(state: EditorState): DecorationSet | null {
       const level = typeof line.node.attrs.level === 'number' ? line.node.attrs.level : 1
       widgets.push(symbol(at, `${'#'.repeat(Math.min(Math.max(level, 1), 6))} `, -10))
     }
-    addMarkSymbols(line.node, line.pos, widgets)
+    addMarkSymbols(line.node, line.pos, widgets, edit)
   }
   if (widgets.length === 0) return null
   widgets.sort((a, b) => a.from - b.from || a.to - b.to)
@@ -127,7 +129,7 @@ function listMarker(item: ProseNode, parent: ProseNode | null): string {
   return `${index}. `
 }
 
-function addMarkSymbols(block: ProseNode, blockPos: number, widgets: Decoration[]) {
+function addMarkSymbols(block: ProseNode, blockPos: number, widgets: Decoration[], edit: { from: number; to: number } | null | undefined) {
   const specs: { name: string; open: (mark: Mark) => string; close: (mark: Mark) => string; side: number }[] = [
     { name: 'link', open: () => '[', close: (mark) => `](${textAttr(mark, 'href')})`, side: 12 },
     { name: 'strike_through', open: () => '~~', close: () => '~~', side: 8 },
@@ -142,6 +144,7 @@ function addMarkSymbols(block: ProseNode, blockPos: number, widgets: Decoration[
   ]
   for (const spec of specs) {
     for (const range of markRanges(block, blockPos, spec.name)) {
+      if (edit && range.from < edit.to && range.to > edit.from) continue
       widgets.push(symbol(range.from, spec.open(range.mark), -spec.side))
       widgets.push(symbol(range.to, spec.close(range.mark), spec.side))
     }

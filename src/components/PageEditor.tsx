@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Crepe } from '@milkdown/crepe'
-import { editorViewCtx } from '@milkdown/kit/core'
+import { editorViewCtx, serializerCtx } from '@milkdown/kit/core'
+import type { Ctx } from '@milkdown/kit/ctx'
 import { replaceAll } from '@milkdown/kit/utils'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import '@milkdown/crepe/theme/common/style.css'
@@ -14,6 +15,7 @@ import { markdownSlash } from './markdownSlash'
 import { PageSlashMenu, type PageChoice } from './PageLinks'
 import { OutlineRail } from './OutlineRail'
 import { typoraMarks } from './typoraMarks'
+import { collapseSourceState, handleSourceEditKey, typoraSource } from './typoraSource'
 
 const noPages: PageChoice[] = []
 
@@ -272,13 +274,15 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, onOpenPage, pages 
       },
     })
     crepe.editor.use(typoraMarks)
+    crepe.editor.use(typoraSource)
     if (locked) crepe.setReadonly(true)
     crepeRef.current = crepe
     if (!locked) {
       crepe.on((api) => {
-        api.markdownUpdated((_ctx, markdown, prev) => {
-          if (markdown === prev) return
-          notify.current?.(markdown)
+        api.markdownUpdated((ctx, markdown, prev) => {
+          const next = stableMarkdown(ctx, markdown)
+          if (next === prev) return
+          notify.current?.(next)
         })
       })
     }
@@ -372,33 +376,49 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, onOpenPage, pages 
       className={source ? 'typora-shell is-source' : readOnly ? 'typora-shell is-readonly' : 'typora-shell'}
       onKeyDownCapture={(event) => {
         const hit = slashRef.current
-        if (!hit || event.nativeEvent.isComposing) return
-        const shown = matchPageChoices(hit.query, pagesRef.current)
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault()
-          event.stopPropagation()
-          if (shown.length === 0) return
-          setSlashIndex((index) => {
-            const step = event.key === 'ArrowDown' ? 1 : -1
-            return (index + step + shown.length) % shown.length
+        if (hit && !event.nativeEvent.isComposing) {
+          const shown = matchPageChoices(hit.query, pagesRef.current)
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            event.stopPropagation()
+            if (shown.length === 0) return
+            setSlashIndex((index) => {
+              const step = event.key === 'ArrowDown' ? 1 : -1
+              return (index + step + shown.length) % shown.length
+            })
+            return
+          }
+          if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault()
+            event.stopPropagation()
+            const choice = shown[Math.min(slashIndex, Math.max(0, shown.length - 1))]
+            if (choice) pickSlash(choice.id)
+            return
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissed.current = hit.token
+            slashRef.current = null
+            setSlash(null)
+            return
+          }
+        }
+        if (source || readOnly || event.nativeEvent.isComposing) return
+        const crepe = crepeRef.current
+        if (!crepe) return
+        try {
+          crepe.editor.action((ctx) => {
+            const view = ctx.get(editorViewCtx)
+            if (!handleSourceEditKey(view, event.nativeEvent)) return
+            event.preventDefault()
+            event.stopPropagation()
           })
+        } catch {
           return
-        }
-        if (event.key === 'Enter' && !event.shiftKey) {
-          event.preventDefault()
-          event.stopPropagation()
-          const choice = shown[Math.min(slashIndex, Math.max(0, shown.length - 1))]
-          if (choice) pickSlash(choice.id)
-          return
-        }
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          event.stopPropagation()
-          dismissed.current = hit.token
-          slashRef.current = null
-          setSlash(null)
         }
       }}
+
       onClickCapture={(event) => {
         const link = event.target instanceof Element ? event.target.closest('a') : null
         if (!(link instanceof HTMLAnchorElement)) return
@@ -465,6 +485,16 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, onOpenPage, pages 
         )}
     </div>
   )
+}
+
+function stableMarkdown(ctx: Ctx, fallback: string): string {
+  try {
+    const view = ctx.get(editorViewCtx)
+    const serializer = ctx.get(serializerCtx)
+    return serializer(collapseSourceState(view.state).doc)
+  } catch {
+    return fallback
+  }
 }
 
 function surround(text: string, from: number, to: number, token: string): string {

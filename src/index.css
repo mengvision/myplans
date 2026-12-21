@@ -1438,6 +1438,9 @@ textarea {
   color: #8d877c;
   font-weight: 500;
   font-size: 0.85em;
+}
+
+.page .ProseMirror-widget.md-mark {
   user-select: none;
   pointer-events: none;
 }
@@ -1448,6 +1451,15 @@ textarea {
   font-family: Consolas, "Cascadia Code", "Sarasa Mono SC", monospace;
   font-size: 0.92rem;
   font-weight: 400;
+}
+
+.page .md-source-code {
+  color: var(--crepe-color-inline-code, #9a4034);
+  background: color-mix(in srgb, var(--crepe-color-inline-area, #efece3), transparent 40%);
+  font-family: Consolas, "Cascadia Code", "Sarasa Mono SC", monospace;
+  padding: 0 2px;
+  border-radius: 4px;
+  font-size: 87.5%;
 }
 
 .page .milkdown-list-item-block.md-active-item > .list-item > .label-wrapper {
@@ -2509,6 +2521,129 @@ html[data-code-style='vscode-dark'] .log-select { background: rgba(38, 79, 120, 
 }
 
 .log-mode[aria-pressed='true'] .log-dot { background: var(--ink); }
+
+.log-export-anchor { position: relative; }
+
+.log-export {
+  position: fixed;
+  z-index: 40;
+  width: min(20rem, calc(100vw - 16px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+  font-family: "Source Sans 3", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  box-shadow: 0 16px 40px rgba(28, 27, 23, 0.16);
+}
+
+.log-export-title {
+  margin: 0 0 8px;
+  font-weight: 700;
+}
+
+.log-export label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.log-export input,
+.log-export select {
+  width: 11.5rem;
+  min-height: 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  padding: 0 8px;
+}
+
+.log-export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.log-export-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.log-export > .log-export-btn { width: 100%; }
+
+.log-export-btn:hover { background: #f4f1ea; }
+
+.log-export-btn:disabled { color: #b0aaa0; cursor: default; }
+
+.log-export-btn.primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #faf9f6;
+}
+
+.log-export-btn.primary:hover { background: #34322c; }
+
+.log-export-btn.primary:disabled { background: #b0aaa0; border-color: #b0aaa0; color: #fff; }
+
+.log-export-note {
+  margin: 8px 0 0;
+  color: #7a221c;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.log-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.log-find-ruler {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.log-find-tick {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  height: 3px;
+  margin-top: -1px;
+  background: #d4a017;
+}
+
+.log-find-tick.current {
+  height: 5px;
+  margin-top: -2px;
+  background: #c45c12;
+  z-index: 1;
+}
+
+html[data-code-style='vscode-dark'] .log-stage:has(.log-frame) .log-find-tick {
+  background: #e2c08d;
+}
+
+html[data-code-style='vscode-dark'] .log-stage:has(.log-frame) .log-find-tick.current {
+  background: #f0a35a;
+}
 
 .log-frame {
   flex: 1;
