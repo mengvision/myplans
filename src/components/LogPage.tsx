@@ -19,6 +19,7 @@ import {
   insertBlank,
   moveByWord,
   moveLines,
+  offsetOf,
   orderPoints,
   pointAt,
   replaceAllMatches,
@@ -279,6 +280,53 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
   }, [openLine])
 
   useEffect(() => {
+    function findFlags() {
+      const root = document.querySelector('.log-find, .log-global')
+      const pressed = (title: string) => root?.querySelector(`button[title="${title}"]`)?.getAttribute('aria-pressed') === 'true'
+      return {
+        preview: Boolean(document.querySelector('.log-preview')),
+        regex: pressed('使用正则表达式'),
+        sensitive: pressed('区分大小写'),
+        text: editRef.current.body.replace(/\r\n?/g, '\n'),
+      }
+    }
+    function selectedFindText(): string {
+      if (document.querySelector('.log-preview')) {
+        const sel = window.getSelection()
+        if (!sel || sel.isCollapsed) return ''
+        const node = sel.anchorNode
+        const page = document.querySelector('.log-page')
+        if (!(node instanceof Node) || !page?.contains(node)) return ''
+        return sel.toString()
+      }
+      const current = editRef.current
+      const host = current.body.replace(/\r\n?/g, '\n').split('\n')
+      const primary = selectedText(host, current.anchor, current.cursor)
+      if (primary) return primary
+      for (let index = current.carets.length - 1; index >= 0; index -= 1) {
+        const text = selectedText(host, current.carets[index].anchor, current.carets[index].head)
+        if (text) return text
+      }
+      return ''
+    }
+    function seedFindFromSelection() {
+      const seed = selectedFindText()
+      if (!seed) return
+      const { text, regex: useRegex, sensitive: useSensitive, preview: inPreview } = findFlags()
+      const next = collectMatches(text, seed, useRegex, useSensitive)
+      setQuery(seed)
+      let index = 0
+      if (!inPreview && next.matches.length > 0) {
+        const current = editRef.current
+        const host = text.split('\n')
+        const [start, end] = orderPoints(current.anchor ?? current.cursor, current.cursor)
+        const startOff = offsetOf(host, start)
+        const endOff = offsetOf(host, end)
+        const exact = next.matches.findIndex((match) => match.start === startOff && match.end === endOff)
+        if (exact >= 0) index = exact
+      }
+      setActive(index)
+    }
     function onKey(event: KeyboardEvent) {
       const command = event.ctrlKey || event.metaKey
       if (!command || event.altKey) return
@@ -294,6 +342,7 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
       }
       if (key === 'f' && !event.shiftKey) {
         event.preventDefault()
+        seedFindFromSelection()
         setFindAll(false)
         setReplaceOn(false)
         focusFind()
@@ -301,6 +350,7 @@ export function LogPage({ body, onChange, library = emptyLibrary, onOpenDoc, onR
       }
       if (target instanceof HTMLElement && target.closest('input, textarea') && !inFind && !target.classList.contains('log-ime')) return
       event.preventDefault()
+      seedFindFromSelection()
       if (key === 'h') {
         setReplaceOn(true)
         setFindAll(event.shiftKey)
