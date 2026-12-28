@@ -126,6 +126,7 @@ export function AccountMenu({ tone }: { tone: 'light' | 'ink' }) {
 
 const shortcuts = [
   ['N', '新建当前页的一条'],
+  ['Ctrl/⌘ Shift =', '打开或关闭计算器'],
   ['Esc', '离开输入；全屏先收回，再返回'],
   ['/', '在正文里补 Markdown'],
   ['Ctrl/⌘ S', '不用按，改动会自动保存'],

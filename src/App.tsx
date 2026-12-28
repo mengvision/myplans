@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AccountMenu } from './components/AccountMenu'
+import { CalcPad } from './components/CalcPad'
 import { BoardView } from './components/BoardView'
 import { CategoryChoices } from './components/CategoryChoices'
 import { LogPage } from './components/LogPage'
@@ -101,6 +102,7 @@ export default function App() {
   const [expanded, setExpanded] = useState(false)
   const [toast, setToast] = useState<Toast | null>(null)
   const [draftFlow, setDraftFlow] = useState<DraftFlow>(readDraftFlow)
+  const [calcOpen, setCalcOpen] = useState(false)
   const draftSnapshot = useRef<Task | null>(null)
   const holdOpen = useRef(false)
 
@@ -546,7 +548,18 @@ export default function App() {
                       <a href="#notes">感想</a>
                       <a href="#drafts">草稿本</a>
                     </nav>
-                    <AccountMenu tone="ink" />
+                    <div className="top-tools">
+                      <button
+                        type="button"
+                        className="calc-open"
+                        aria-keyshortcuts="Control+Shift+= Meta+Shift+="
+                        aria-pressed={calcOpen}
+                        onClick={() => setCalcOpen((current) => !current)}
+                      >
+                        计算
+                      </button>
+                      <AccountMenu tone="ink" />
+                    </div>
                   </div>
                 ) : (
                 <div className="night-banner">
@@ -576,7 +589,18 @@ export default function App() {
                         Daily
                       </a>
                     </nav>
-                    <AccountMenu tone="light" />
+                    <div className="top-tools">
+                      <button
+                        type="button"
+                        className="calc-open light"
+                        aria-keyshortcuts="Control+Shift+= Meta+Shift+="
+                        aria-pressed={calcOpen}
+                        onClick={() => setCalcOpen((current) => !current)}
+                      >
+                        计算
+                      </button>
+                      <AccountMenu tone="light" />
+                    </div>
                   </h1>
                 </div>
                 )}
@@ -789,6 +813,7 @@ export default function App() {
           )}
         </div>
       </div>
+      <CalcPad open={calcOpen} onOpen={() => setCalcOpen(true)} onClose={() => setCalcOpen(false)} />
       <div className="toast-region" aria-live="polite">
         {toast && (
           <div className="toast">
