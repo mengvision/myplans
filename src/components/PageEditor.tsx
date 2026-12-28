@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Crepe } from '@milkdown/crepe'
 import { editorViewCtx, serializerCtx } from '@milkdown/kit/core'
@@ -30,11 +30,19 @@ type PageEditorProps = {
   readOnly?: boolean
 }
 
-export function PageEditor({ initial, placeholder, onMarkdown, onOpenPage, pages = noPages, readOnly = false }: PageEditorProps) {
+export type PageEditorHandle = {
+  focus: () => void
+}
+
+export const PageEditor = forwardRef<PageEditorHandle, PageEditorProps>(function PageEditor(
+  { initial, placeholder, onMarkdown, onOpenPage, pages = noPages, readOnly = false },
+  ref,
+) {
   const style = useCodeStyle()
   return (
     <MilkdownProvider key={style}>
       <CrepeBody
+        ref={ref}
         style={style}
         initial={initial}
         placeholder={placeholder}
@@ -45,9 +53,12 @@ export function PageEditor({ initial, placeholder, onMarkdown, onOpenPage, pages
       />
     </MilkdownProvider>
   )
-}
+})
 
-function CrepeBody({ style, initial, placeholder, onMarkdown, onOpenPage, pages = noPages, readOnly = false }: PageEditorProps & { style: ReturnType<typeof useCodeStyle> }) {
+const CrepeBody = forwardRef<PageEditorHandle, PageEditorProps & { style: ReturnType<typeof useCodeStyle> }>(function CrepeBody(
+  { style, initial, placeholder, onMarkdown, onOpenPage, pages = noPages, readOnly = false },
+  ref,
+) {
   const initialRef = useRef(initial)
   const notify = useRef(onMarkdown)
   const crepeRef = useRef<Crepe | null>(null)
@@ -324,6 +335,37 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, onOpenPage, pages 
     })
   }
 
+  useImperativeHandle(ref, () => ({
+    focus() {
+      const tryFocus = (left: number) => {
+        if (sourceMode.current) {
+          const node = sourceRef.current
+          if (node) {
+            node.focus()
+            node.selectionStart = node.selectionEnd = 0
+            return
+          }
+        } else {
+          const crepe = crepeRef.current
+          if (crepe) {
+            try {
+              crepe.editor.action((ctx) => {
+                const view = ctx.get(editorViewCtx)
+                view.focus()
+              })
+              return
+            } catch {
+              // editor is still mounting
+            }
+          }
+        }
+        if (left <= 0) return
+        requestAnimationFrame(() => tryFocus(left - 1))
+      }
+      tryFocus(24)
+    },
+  }))
+
   function showSource() {
     const crepe = crepeRef.current
     if (!crepe) return
@@ -485,7 +527,7 @@ function CrepeBody({ style, initial, placeholder, onMarkdown, onOpenPage, pages 
         )}
     </div>
   )
-}
+})
 
 function stableMarkdown(ctx: Ctx, fallback: string): string {
   try {

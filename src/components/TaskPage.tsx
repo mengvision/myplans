@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BackIcon, CollapseIcon, DownloadIcon, ExpandIcon, ShareIcon, TrashIcon } from '../icons'
 import { SharePanel } from './SharePanel'
 import { CategoryChoices } from './CategoryChoices'
-import { PageEditor } from './PageEditor'
+import { PageEditor, type PageEditorHandle } from './PageEditor'
 import { PromoteButton, type PageChoice } from './PageLinks'
 import {
   categoryName,
@@ -38,6 +38,7 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
   const [tagDraft, setTagDraft] = useState('')
   const [shareOpen, setShareOpen] = useState(false)
   const shareAnchorRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<PageEditorHandle>(null)
   const bodyRef = useRef(task.body)
   const due = dueInfo(task.due, task.status)
   const writing = variant === 'note' || variant === 'draft'
@@ -96,6 +97,11 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
             placeholder=""
             autoComplete="off"
             onChange={(event) => onChange({ title: event.target.value })}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              editorRef.current?.focus()
+            }}
           />
           {writing ? (
             <label className="note-when">
@@ -171,6 +177,7 @@ export function TaskPage({ task, groups, categories, parentTitle, variant = 'tas
           )}
           <PageEditor
             key={task.id}
+            ref={editorRef}
             initial={task.body}
             placeholder={writing ? '想到什么就写。输入 / 补上 Markdown 符号，输入 /page 插入页面' : undefined}
             pages={pages}
