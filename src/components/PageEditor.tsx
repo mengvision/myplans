@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Crepe } from '@milkdown/crepe'
 import { editorViewCtx, serializerCtx } from '@milkdown/kit/core'
 import type { Ctx } from '@milkdown/kit/ctx'
-import { replaceAll } from '@milkdown/kit/utils'
+import { insert, replaceAll } from '@milkdown/kit/utils'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/classic.css'
@@ -11,6 +11,7 @@ import '../codeBlock.css'
 import { codeMirrorTheme, useCodeStyle } from '../codeStyle'
 import { matchPageChoices, pageIdFromHref, pageLink, pageSlash } from '../pageRef'
 import { captureClipboard, pastedText } from '../pasteSource'
+import { tableMarkdownFromCapture } from '../pasteTable'
 import { markdownSlash } from './markdownSlash'
 import { PageSlashMenu, type PageChoice } from './PageLinks'
 import { OutlineRail } from './OutlineRail'
@@ -317,22 +318,50 @@ const CrepeBody = forwardRef<PageEditorHandle, PageEditorProps & { style: Return
     node.selectionStart = node.selectionEnd = pos
   }, [source, sourceText])
 
+  function insertSource(text: string, start: number, end: number, base: string) {
+    if (!text) return
+    const current = textRef.current
+    const same = current === base
+    const node = sourceRef.current
+    const at = same ? start : (node?.selectionStart ?? current.length)
+    const to = same ? end : (node?.selectionEnd ?? at)
+    const piece = blockPiece(current, at, to, text)
+    const next = `${current.slice(0, at)}${piece}${current.slice(to)}`
+    textRef.current = next
+    placeCaret.current = at + piece.length
+    setSourceText(next)
+    notify.current?.(next)
+  }
+
   function acceptTransfer(data: DataTransfer, start: number, end: number) {
     const base = textRef.current
     const captured = captureClipboard(data)
-    void pastedText(captured).then((text) => {
-      if (!text) return
-      const current = textRef.current
-      const same = current === base
-      const node = sourceRef.current
-      const at = same ? start : (node?.selectionStart ?? current.length)
-      const to = same ? end : (node?.selectionEnd ?? at)
-      const next = `${current.slice(0, at)}${text}${current.slice(to)}`
-      textRef.current = next
-      placeCaret.current = at + text.length
-      setSourceText(next)
-      notify.current?.(next)
-    })
+    const table = tableMarkdownFromCapture(captured)
+    if (table) {
+      insertSource(table, start, end, base)
+      return
+    }
+    void pastedText(captured).then((text) => insertSource(text, start, end, base))
+  }
+
+  function pasteTable(data: DataTransfer): boolean {
+    const captured = captureClipboard(data)
+    const table = tableMarkdownFromCapture(captured)
+    if (!table) return false
+    const crepe = crepeRef.current
+    if (!crepe) return false
+    try {
+      let allowed = false
+      crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        allowed = canPlaceTable(view.state.selection.$from)
+      })
+      if (!allowed) return false
+      crepe.editor.action(insert(`\n\n${table}\n\n`))
+      return true
+    } catch {
+      return false
+    }
   }
 
   useImperativeHandle(ref, () => ({
@@ -416,6 +445,12 @@ const CrepeBody = forwardRef<PageEditorHandle, PageEditorProps & { style: Return
     <div
       ref={rememberHost}
       className={source ? 'typora-shell is-source' : readOnly ? 'typora-shell is-readonly' : 'typora-shell'}
+      onPasteCapture={(event) => {
+        if (source || readOnly || !event.clipboardData) return
+        if (!pasteTable(event.clipboardData)) return
+        event.preventDefault()
+        event.stopPropagation()
+      }}
       onKeyDownCapture={(event) => {
         const hit = slashRef.current
         if (hit && !event.nativeEvent.isComposing) {
@@ -537,6 +572,23 @@ function stableMarkdown(ctx: Ctx, fallback: string): string {
   } catch {
     return fallback
   }
+}
+
+function canPlaceTable($from: { depth: number; node: (depth: number) => { type: { name: string } } }): boolean {
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const name = $from.node(depth).type.name
+    if (name === 'code_block' || name === 'table' || name === 'table_cell' || name === 'table_header') return false
+  }
+  return true
+}
+
+function blockPiece(text: string, from: number, to: number, block: string): string {
+  if (!/(^|\n)\|/.test(block)) return block
+  const before = text.slice(0, from)
+  const after = text.slice(to)
+  const lead = before === '' || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'
+  const trail = after === '' || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n'
+  return `${lead}${block}${trail}`
 }
 
 function surround(text: string, from: number, to: number, token: string): string {

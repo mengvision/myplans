@@ -104,9 +104,31 @@ function forget() {
 }
 
 function withAccess(init?: RequestInit): RequestInit {
-  const headers = new Headers(init?.headers)
+  const headers = new Headers()
+  copyHeaders(headers, init?.headers)
   if (accessToken) headers.set('authorization', `Bearer ${accessToken}`)
+  if (!headers.has('x-myplans-client')) headers.set('x-myplans-client', 'browser')
   return { ...init, headers, credentials: init?.credentials ?? 'same-origin' }
+}
+
+function copyHeaders(target: Headers, source: HeadersInit | undefined) {
+  if (!source) return
+  if (source instanceof Headers) {
+    source.forEach((value, key) => target.set(key, headerValue(value)))
+    return
+  }
+  if (Array.isArray(source)) {
+    for (const [key, value] of source) target.set(key, headerValue(value))
+    return
+  }
+  for (const [key, value] of Object.entries(source)) target.set(key, headerValue(String(value)))
+}
+
+function headerValue(value: string): string {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) > 255) return encodeURIComponent(value)
+  }
+  return value
 }
 
 function isSession(value: unknown): value is SessionPayload {

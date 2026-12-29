@@ -1,8 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
-import { handleAuth, requireAccess } from './auth.ts'
+import { authenticate, handleAuth, requireAccess } from './auth.ts'
+import { writeAudit } from './audit.ts'
+import { ensureHistory, commitNow, currentRev } from './history.ts'
 import { handleMedia } from './media.ts'
+import { handleMcpHttp } from './mcpHttp.ts'
+import { handlePat } from './pat.ts'
+import { handleResources } from './resources.ts'
 import { handleShare } from './shares.ts'
+import { HttpError, readBody, send } from './http.ts'
 
 type Next = (error?: unknown) => void
 type StoreModule = typeof import('./store.ts')
@@ -27,7 +33,14 @@ export function tasksApi(): Plugin {
 
   async function handle(req: IncomingMessage, res: ServerResponse, next: Next) {
     if (await handleAuth(req, res)) return
+    if (await handleMcpHttp(req, res)) return
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+    const actor = authenticate(req)
+
+    if (pathname.startsWith('/api/pats')) {
+      await handlePat(req, res, actor)
+      return
+    }
     if (pathname === '/api/media' || pathname === '/api/media/import') {
       if (!requireAccess(req, res)) return
       await handleMedia(req, res)
@@ -37,13 +50,50 @@ export function tasksApi(): Plugin {
       await handleMedia(req, res)
       return
     }
+
+    if (actor && (await handleResources(req, res, actor))) return
+    if (pathname.startsWith('/api/') && pathname !== '/api/tasks' && !pathname.startsWith('/api/shares') && pathname !== '/api/groups' && pathname !== '/api/categories') {
+      if (!actor && (pathname.startsWith('/api/daily') || pathname.startsWith('/api/plans') || pathname.startsWith('/api/notes') || pathname.startsWith('/api/drafts') || pathname.startsWith('/api/history') || pathname.startsWith('/api/audit') || pathname === '/api/sync' || pathname === '/api/order')) {
+        send(res, 401, { error: '需要登录' })
+        writeAudit({ req, actor: null, status: 401 })
+        return
+      }
+    }
+
     const ownerApi =
       pathname === '/api/tasks' ||
       pathname === '/api/groups' ||
       pathname === '/api/categories' ||
       pathname.startsWith('/api/shares')
-    if (ownerApi && !requireAccess(req, res)) return
-    if (await handleShare(req, res)) return
+    if (ownerApi) {
+      const needed =
+        pathname === '/api/groups' || pathname === '/api/categories'
+          ? req.method === 'GET'
+            ? 'meta:read'
+            : 'meta:write'
+          : pathname.startsWith('/api/shares')
+            ? req.method === 'GET'
+              ? 'shares:read'
+              : 'shares:write'
+            : undefined
+      const allowed = requireAccess(req, res, needed)
+      if (!allowed) {
+        writeAudit({ req, actor, status: actor ? 403 : 401 })
+        return
+      }
+    }
+    if (pathname.startsWith('/api/shares/') && req.method !== 'GET') {
+      const handled = await handleShare(req, res)
+      if (handled && actor && (res.statusCode || 200) < 400) {
+        const taskId = pathname.split('/')[3] ?? ''
+        const rev = commitNow({ actor, source: clientOf(req) }, [`share:${taskId}`], '更新分享')
+        writeAudit({ req, actor, status: res.statusCode || 200, action: '更新分享', resource: 'share', resourceId: taskId, rev })
+      }
+      if (handled) return
+    } else if (await handleShare(req, res)) {
+      return
+    }
+
     if (pathname !== '/api/tasks' && pathname !== '/api/groups' && pathname !== '/api/categories') {
       next()
       return
@@ -51,48 +101,37 @@ export function tasksApi(): Plugin {
     const { openTaskStore, parseCategories, parseGroups, parseTasks, RejectedTasks } = await loadStore()
     const store = openTaskStore()
     try {
-      if (pathname === '/api/categories') {
+      ensureHistory()
+      if (pathname === '/api/categories' || pathname === '/api/groups') {
+        // GET 已由 resources 处理；这里保留旧的 PUT 给尚未迁移的客户端
         if (req.method !== 'PUT') {
           res.statusCode = 405
-          res.setHeader('allow', 'PUT')
+          res.setHeader('allow', 'GET, PUT')
           res.end()
           return
         }
-        const raw = await readBody(req, (message) => new RejectedTasks(message))
+        const raw = await readBody(req)
         let parsed: unknown
         try {
           parsed = JSON.parse(raw)
         } catch {
           throw new RejectedTasks('数据格式不正确')
         }
-        store.replaceCategories(parseCategories(parsed))
-        send(res, 200, { ok: true })
-        return
-      }
-      if (pathname === '/api/groups') {
-        if (req.method !== 'PUT') {
-          res.statusCode = 405
-          res.setHeader('allow', 'PUT')
-          res.end()
-          return
-        }
-        const raw = await readBody(req, (message) => new RejectedTasks(message))
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(raw)
-        } catch {
-          throw new RejectedTasks('数据格式不正确')
-        }
-        store.replaceGroups(parseGroups(parsed))
-        send(res, 200, { ok: true })
+        if (pathname === '/api/categories') store.replaceCategories(parseCategories(parsed))
+        else store.replaceGroups(parseGroups(parsed))
+        const rev = actor ? commitNow({ actor, source: clientOf(req) }, [`${pathname === '/api/groups' ? 'groups:groups' : 'categories:categories'}`], '更新元数据') : currentRev()
+        send(res, 200, { ok: true, rev })
+        if (actor) writeAudit({ req, actor, status: 200, rev })
         return
       }
       if (req.method === 'GET') {
-        send(res, 200, store.read())
+        const payload = store.read()
+        send(res, 200, { ...payload, rev: currentRev() })
+        if (actor) writeAudit({ req, actor, status: 200, action: '读取工作区', resource: 'workspace' })
         return
       }
       if (req.method === 'PUT') {
-        const raw = await readBody(req, (message) => new RejectedTasks(message))
+        const raw = await readBody(req)
         let parsed: unknown
         try {
           parsed = JSON.parse(raw)
@@ -100,7 +139,15 @@ export function tasksApi(): Plugin {
           throw new RejectedTasks('数据格式不正确')
         }
         store.replaceAll(parseTasks(parsed))
-        send(res, 200, { ok: true })
+        const rev = actor
+          ? commitNow(
+              { actor, source: clientOf(req) },
+              store.read().tasks.map((task) => `${task.category === 'log' ? 'daily' : 'task'}:${task.id}`),
+              '整表写入',
+            )
+          : currentRev()
+        send(res, 200, { ok: true, rev })
+        if (actor) writeAudit({ req, actor, status: 200, rev })
         return
       }
       res.statusCode = 405
@@ -111,7 +158,7 @@ export function tasksApi(): Plugin {
         next(error)
         return
       }
-      const rejected = error instanceof RejectedTasks
+      const rejected = error instanceof RejectedTasks || error instanceof HttpError
       send(res, rejected ? 400 : 500, {
         error: rejected ? error.message : '没能完成数据库操作',
       })
@@ -119,27 +166,7 @@ export function tasksApi(): Plugin {
   }
 }
 
-function send(res: ServerResponse, status: number, body: unknown) {
-  res.statusCode = status
-  res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('cache-control', 'no-store')
-  res.end(JSON.stringify(body))
-}
-
-function readBody(req: IncomingMessage, rejectWith: (message: string) => Error): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size > 2_000_000) {
-        reject(rejectWith('内容过大'))
-        req.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    req.on('error', reject)
-  })
+function clientOf(req: IncomingMessage): string {
+  const value = req.headers['x-myplans-client']
+  return (Array.isArray(value) ? value[0] : value ?? 'api').trim() || 'api'
 }

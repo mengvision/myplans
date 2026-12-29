@@ -9,15 +9,22 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "node --experimental-sqlite ./node_modules/vite/bin/vite.js preview",
-    "reset-auth": "node --experimental-sqlite --experimental-strip-types ./server/reset-auth.ts"
+    "reset-auth": "node --experimental-sqlite --experimental-strip-types ./server/reset-auth.ts",
+    "mcp": "node --experimental-strip-types ./mcp/stdio.ts",
+    "myplans": "node --experimental-strip-types ./cli/myplans.ts"
+  },
+  "bin": {
+    "myplans": "./cli/myplans.ts"
   },
   "dependencies": {
     "@milkdown/crepe": "^7.23.0",
     "@milkdown/kit": "^7.23.0",
     "@milkdown/react": "^7.23.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "shiki": "^4.6.1"
+    "shiki": "^4.6.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

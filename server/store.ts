@@ -67,11 +67,70 @@ const QUIETER_COLORS: Record<string, string> = {
 
 export class RejectedTasks extends Error {}
 
+export type StoredPat = {
+  id: string
+  name: string
+  tokenHash: string
+  scopes: string[]
+  createdAt: number
+  expiresAt: number | null
+  lastUsedAt: number | null
+  revokedAt: number | null
+}
+
+export type StoredRevision = {
+  rev: number
+  parentRev: number | null
+  createdAt: number
+  actorKind: string
+  actorId: string
+  actorName: string
+  source: string
+  summary: string
+  sealed: boolean
+}
+
+export type StoredChange = {
+  rev: number
+  resource: string
+  resourceId: string
+  op: string
+  payload: string | null
+  blobHash: string | null
+  diffText: string | null
+  isFull: boolean
+}
+
+export type StoredAudit = {
+  id: number
+  createdAt: number
+  source: string
+  actorKind: string
+  actorId: string
+  actorName: string
+  action: string
+  method: string
+  path: string
+  resource: string | null
+  resourceId: string | null
+  querySummary: string | null
+  status: number
+  rev: number | null
+  ip: string | null
+}
+
 type TaskStore = {
+  db: DatabaseSync
   read(): { initialized: boolean; tasks: StoredTask[]; groups: StoredGroup[]; categories: StoredCategory[] }
   replaceAll(tasks: StoredTask[]): void
   replaceGroups(groups: StoredGroup[]): void
   replaceCategories(categories: StoredCategory[]): void
+  getTask(id: string): StoredTask | null
+  upsertTask(task: StoredTask, position?: number): void
+  deleteTask(id: string): void
+  taskOrder(): string[]
+  setTaskOrder(ids: string[]): void
+  listShares(): StoredShare[]
   secret(): string
   getOwner(): { username: string; passwordHash: string } | null
   createOwner(username: string, passwordHash: string): boolean
@@ -88,6 +147,27 @@ type TaskStore = {
   enableShare(taskId: string): StoredShare
   disableShare(taskId: string): void
   rotateShareCode(taskId: string): StoredShare | null
+  insertPat(pat: StoredPat): void
+  listPats(): StoredPat[]
+  getPatByHash(tokenHash: string): StoredPat | null
+  touchPat(id: string, at: number): void
+  revokePat(id: string): boolean
+  meta(key: string): string | null
+  setMeta(key: string, value: string): void
+  insertRevision(row: Omit<StoredRevision, 'rev'>): number
+  latestRevision(): StoredRevision | null
+  getRevision(rev: number): StoredRevision | null
+  listRevisions(limit: number, before?: number): StoredRevision[]
+  revisionAt(time: number): StoredRevision | null
+  insertChange(change: StoredChange): void
+  listChanges(fromRev: number, toRev: number): StoredChange[]
+  dailyChangeCount(): number
+  putBlob(hash: string, body: string): void
+  getBlob(hash: string): string | null
+  putSnapshot(rev: number, createdAt: number, payload: string): void
+  latestSnapshot(atRev?: number): { rev: number; createdAt: number; payload: string } | null
+  insertAudit(row: Omit<StoredAudit, 'id'>): void
+  listAudit(filter: { from?: number; to?: number; source?: string; patId?: string; limit: number }): StoredAudit[]
 }
 
 let store: TaskStore | null = null
@@ -193,6 +273,64 @@ function createStore(file: string): TaskStore {
       token_hash TEXT PRIMARY KEY,
       seen_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS pats (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      scopes TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER,
+      last_used_at INTEGER,
+      revoked_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS revisions (
+      rev INTEGER PRIMARY KEY AUTOINCREMENT,
+      parent_rev INTEGER,
+      created_at INTEGER NOT NULL,
+      actor_kind TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      source TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      sealed INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE IF NOT EXISTS blobs (
+      hash TEXT PRIMARY KEY,
+      body TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      rev INTEGER NOT NULL,
+      resource TEXT NOT NULL,
+      resource_id TEXT NOT NULL,
+      op TEXT NOT NULL,
+      payload TEXT,
+      blob_hash TEXT,
+      diff_text TEXT,
+      is_full INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE IF NOT EXISTS snapshots (
+      rev INTEGER PRIMARY KEY,
+      created_at INTEGER NOT NULL,
+      payload TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      actor_kind TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      resource TEXT,
+      resource_id TEXT,
+      query_summary TEXT,
+      status INTEGER NOT NULL,
+      rev INTEGER,
+      ip TEXT
+    );
   `)
 
   const columns = db.prepare('PRAGMA table_info(tasks)').all()
@@ -254,6 +392,77 @@ function createStore(file: string): TaskStore {
   )
   const readSpent = db.prepare(`SELECT token_hash FROM spent_refreshes WHERE token_hash = ?`)
   const purgeSpentRows = db.prepare(`DELETE FROM spent_refreshes WHERE seen_at < ?`)
+  const readTask = db.prepare(
+    `SELECT id, title, status, due, tags, body, category, refs FROM tasks WHERE id = ?`,
+  )
+  const updateTask = db.prepare(
+    `UPDATE tasks SET title = ?, status = ?, due = ?, tags = ?, body = ?, category = ?, refs = ? WHERE id = ?`,
+  )
+  const deleteTaskRow = db.prepare(`DELETE FROM tasks WHERE id = ?`)
+  const deleteShareRow = db.prepare(`DELETE FROM shares WHERE task_id = ?`)
+  const maxPosition = db.prepare(`SELECT COALESCE(MAX(position), -1) AS position FROM tasks`)
+  const readOrder = db.prepare(`SELECT id FROM tasks ORDER BY position ASC, id ASC`)
+  const updatePosition = db.prepare(`UPDATE tasks SET position = ? WHERE id = ?`)
+  const readShares = db.prepare(`SELECT task_id, token, code, enabled, updated_at FROM shares`)
+  const insertPatRow = db.prepare(
+    `INSERT INTO pats (id, name, token_hash, scopes, created_at, expires_at, last_used_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const listPatRows = db.prepare(
+    `SELECT id, name, token_hash, scopes, created_at, expires_at, last_used_at, revoked_at FROM pats ORDER BY created_at DESC`,
+  )
+  const readPatByHash = db.prepare(
+    `SELECT id, name, token_hash, scopes, created_at, expires_at, last_used_at, revoked_at FROM pats WHERE token_hash = ?`,
+  )
+  const touchPatRow = db.prepare(`UPDATE pats SET last_used_at = ? WHERE id = ?`)
+  const revokePatRow = db.prepare(`UPDATE pats SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
+  const writeMetaKey = db.prepare(
+    `INSERT INTO meta (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  )
+  const insertRevisionRow = db.prepare(
+    `INSERT INTO revisions (parent_rev, created_at, actor_kind, actor_id, actor_name, source, summary, sealed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const latestRevisionRow = db.prepare(
+    `SELECT rev, parent_rev, created_at, actor_kind, actor_id, actor_name, source, summary, sealed
+     FROM revisions ORDER BY rev DESC LIMIT 1`,
+  )
+  const readRevisionRow = db.prepare(
+    `SELECT rev, parent_rev, created_at, actor_kind, actor_id, actor_name, source, summary, sealed
+     FROM revisions WHERE rev = ?`,
+  )
+  const listRevisionRows = db.prepare(
+    `SELECT rev, parent_rev, created_at, actor_kind, actor_id, actor_name, source, summary, sealed
+     FROM revisions WHERE (? IS NULL OR rev < ?) ORDER BY rev DESC LIMIT ?`,
+  )
+  const revisionAtRow = db.prepare(
+    `SELECT rev, parent_rev, created_at, actor_kind, actor_id, actor_name, source, summary, sealed
+     FROM revisions WHERE created_at <= ? ORDER BY rev DESC LIMIT 1`,
+  )
+  const insertChangeRow = db.prepare(
+    `INSERT INTO changes (rev, resource, resource_id, op, payload, blob_hash, diff_text, is_full)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const listChangeRows = db.prepare(
+    `SELECT rev, resource, resource_id, op, payload, blob_hash, diff_text, is_full
+     FROM changes WHERE rev > ? AND rev <= ? ORDER BY rev ASC, id ASC`,
+  )
+  const dailyChangeCountRow = db.prepare(
+    `SELECT COUNT(*) AS count FROM changes WHERE resource = 'daily'`,
+  )
+  const putBlobRow = db.prepare(`INSERT OR IGNORE INTO blobs (hash, body) VALUES (?, ?)`)
+  const readBlobRow = db.prepare(`SELECT body FROM blobs WHERE hash = ?`)
+  const putSnapshotRow = db.prepare(
+    `INSERT OR REPLACE INTO snapshots (rev, created_at, payload) VALUES (?, ?, ?)`,
+  )
+  const latestSnapshotRow = db.prepare(
+    `SELECT rev, created_at, payload FROM snapshots WHERE (? IS NULL OR rev <= ?) ORDER BY rev DESC LIMIT 1`,
+  )
+  const insertAuditRow = db.prepare(
+    `INSERT INTO audit_log (created_at, source, actor_kind, actor_id, actor_name, action, method, path, resource, resource_id, query_summary, status, rev, ip)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
   const categoryCount = db.prepare(`SELECT COUNT(*) AS count FROM categories`).get() as { count: number | bigint }
   if (Number(categoryCount.count) === 0) {
     DEFAULT_CATEGORIES.forEach((category, position) => {
@@ -271,6 +480,7 @@ function createStore(file: string): TaskStore {
   }
 
   return {
+    db,
     read() {
       const marker = readMeta.get('initialized')
       const initialized = marker?.value === '1'
@@ -332,6 +542,62 @@ function createStore(file: string): TaskStore {
         throw error
       }
     },
+    getTask(id) {
+      const row = readTask.get(id) as Record<string, unknown> | undefined
+      return row ? rowToTask(row) : null
+    },
+    upsertTask(task, position) {
+      const existing = readTask.get(task.id)
+      if (existing) {
+        updateTask.run(
+          task.title,
+          task.status,
+          task.due,
+          JSON.stringify(task.tags),
+          task.body,
+          task.category,
+          JSON.stringify(task.refs),
+          task.id,
+        )
+        return
+      }
+      const next =
+        position ?? Number((maxPosition.get() as { position: number | bigint }).position) + 1
+      insertTask.run(
+        task.id,
+        task.title,
+        task.status,
+        'medium',
+        'none',
+        task.due,
+        JSON.stringify(task.tags),
+        task.body,
+        task.category,
+        next,
+        JSON.stringify(task.refs),
+      )
+      writeMeta.run()
+    },
+    deleteTask(id) {
+      deleteTaskRow.run(id)
+      deleteShareRow.run(id)
+    },
+    taskOrder() {
+      return readOrder.all().map((row) => text((row as { id?: unknown }).id))
+    },
+    setTaskOrder(ids) {
+      db.exec('BEGIN')
+      try {
+        ids.forEach((id, position) => updatePosition.run(position, id))
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    },
+    listShares() {
+      return readShares.all().map((row) => rowToShare(row as Record<string, unknown>))
+    },
     secret() {
       const existing = readMeta.get('share_secret') as { value?: unknown } | undefined
       if (typeof existing?.value === 'string' && /^[0-9a-f]{64}$/.test(existing.value)) return existing.value
@@ -359,6 +625,7 @@ function createStore(file: string): TaskStore {
       db.exec('DELETE FROM owner')
       db.exec('DELETE FROM sessions')
       db.exec('DELETE FROM spent_refreshes')
+      db.prepare('UPDATE pats SET revoked_at = COALESCE(revoked_at, ?)').run(Date.now())
     },
     insertSession(session) {
       insertSessionRow.run(session.id, session.tokenHash, session.createdAt, session.expiresAt, session.userAgent)
@@ -423,6 +690,146 @@ function createStore(file: string): TaskStore {
       const updatedAt = Date.now()
       rotateShare.run(code, updatedAt, taskId)
       return { ...rowToShare(current), code, updatedAt }
+    },
+    insertPat(pat) {
+      insertPatRow.run(
+        pat.id,
+        pat.name,
+        pat.tokenHash,
+        JSON.stringify(pat.scopes),
+        pat.createdAt,
+        pat.expiresAt,
+        pat.lastUsedAt,
+        pat.revokedAt,
+      )
+    },
+    listPats() {
+      return listPatRows.all().map((row) => rowToPat(row as Record<string, unknown>))
+    },
+    getPatByHash(tokenHash) {
+      const row = readPatByHash.get(tokenHash) as Record<string, unknown> | undefined
+      return row ? rowToPat(row) : null
+    },
+    touchPat(id, at) {
+      touchPatRow.run(at, id)
+    },
+    revokePat(id) {
+      const result = revokePatRow.run(Date.now(), id) as { changes?: number | bigint }
+      return Number(result.changes ?? 0) > 0
+    },
+    meta(key) {
+      const row = readMeta.get(key) as { value?: unknown } | undefined
+      return typeof row?.value === 'string' ? row.value : null
+    },
+    setMeta(key, value) {
+      writeMetaKey.run(key, value)
+    },
+    insertRevision(row) {
+      const result = insertRevisionRow.run(
+        row.parentRev,
+        row.createdAt,
+        row.actorKind,
+        row.actorId,
+        row.actorName,
+        row.source,
+        row.summary,
+        row.sealed ? 1 : 0,
+      ) as { lastInsertRowid?: number | bigint }
+      return Number(result.lastInsertRowid ?? 0)
+    },
+    latestRevision() {
+      const row = latestRevisionRow.get() as Record<string, unknown> | undefined
+      return row ? rowToRevision(row) : null
+    },
+    getRevision(rev) {
+      const row = readRevisionRow.get(rev) as Record<string, unknown> | undefined
+      return row ? rowToRevision(row) : null
+    },
+    listRevisions(limit, before) {
+      return listRevisionRows.all(before ?? null, before ?? null, limit).map((row) => rowToRevision(row as Record<string, unknown>))
+    },
+    revisionAt(time) {
+      const row = revisionAtRow.get(time) as Record<string, unknown> | undefined
+      return row ? rowToRevision(row) : null
+    },
+    insertChange(change) {
+      insertChangeRow.run(
+        change.rev,
+        change.resource,
+        change.resourceId,
+        change.op,
+        change.payload,
+        change.blobHash,
+        change.diffText,
+        change.isFull ? 1 : 0,
+      )
+    },
+    listChanges(fromRev, toRev) {
+      return listChangeRows.all(fromRev, toRev).map((row) => rowToChange(row as Record<string, unknown>))
+    },
+    dailyChangeCount() {
+      return Number((dailyChangeCountRow.get() as { count: number | bigint }).count)
+    },
+    putBlob(hash, body) {
+      putBlobRow.run(hash, body)
+    },
+    getBlob(hash) {
+      const row = readBlobRow.get(hash) as { body?: unknown } | undefined
+      return typeof row?.body === 'string' ? row.body : null
+    },
+    putSnapshot(rev, createdAt, payload) {
+      putSnapshotRow.run(rev, createdAt, payload)
+    },
+    latestSnapshot(atRev) {
+      const row = latestSnapshotRow.get(atRev ?? null, atRev ?? null) as Record<string, unknown> | undefined
+      if (!row) return null
+      return { rev: Number(row.rev), createdAt: Number(row.created_at), payload: text(row.payload) }
+    },
+    insertAudit(row) {
+      insertAuditRow.run(
+        row.createdAt,
+        row.source,
+        row.actorKind,
+        row.actorId,
+        row.actorName,
+        row.action,
+        row.method,
+        row.path,
+        row.resource,
+        row.resourceId,
+        row.querySummary,
+        row.status,
+        row.rev,
+        row.ip,
+      )
+    },
+    listAudit(filter) {
+      const clauses = ['1 = 1']
+      const args: Array<string | number> = []
+      if (filter.from) {
+        clauses.push('created_at >= ?')
+        args.push(filter.from)
+      }
+      if (filter.to) {
+        clauses.push('created_at <= ?')
+        args.push(filter.to)
+      }
+      if (filter.source) {
+        clauses.push('source = ?')
+        args.push(filter.source)
+      }
+      if (filter.patId) {
+        clauses.push('actor_kind = ? AND actor_id = ?')
+        args.push('pat', filter.patId)
+      }
+      args.push(filter.limit)
+      const rows = db
+        .prepare(
+          `SELECT id, created_at, source, actor_kind, actor_id, actor_name, action, method, path, resource, resource_id, query_summary, status, rev, ip
+           FROM audit_log WHERE ${clauses.join(' AND ')} ORDER BY id DESC LIMIT ?`,
+        )
+        .all(...args)
+      return rows.map((row) => rowToAudit(row as Record<string, unknown>))
     },
   }
 }
@@ -583,4 +990,73 @@ function text(value: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function rowToPat(row: Record<string, unknown>): StoredPat {
+  let scopes: string[] = []
+  if (typeof row.scopes === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(row.scopes)
+      if (Array.isArray(parsed)) scopes = parsed.filter((item): item is string => typeof item === 'string')
+    } catch {
+      scopes = []
+    }
+  }
+  return {
+    id: text(row.id),
+    name: text(row.name),
+    tokenHash: text(row.token_hash),
+    scopes,
+    createdAt: Number(row.created_at),
+    expiresAt: row.expires_at == null ? null : Number(row.expires_at),
+    lastUsedAt: row.last_used_at == null ? null : Number(row.last_used_at),
+    revokedAt: row.revoked_at == null ? null : Number(row.revoked_at),
+  }
+}
+
+function rowToRevision(row: Record<string, unknown>): StoredRevision {
+  return {
+    rev: Number(row.rev),
+    parentRev: row.parent_rev == null ? null : Number(row.parent_rev),
+    createdAt: Number(row.created_at),
+    actorKind: text(row.actor_kind),
+    actorId: text(row.actor_id),
+    actorName: text(row.actor_name),
+    source: text(row.source),
+    summary: text(row.summary),
+    sealed: Number(row.sealed) === 1,
+  }
+}
+
+function rowToChange(row: Record<string, unknown>): StoredChange {
+  return {
+    rev: Number(row.rev),
+    resource: text(row.resource),
+    resourceId: text(row.resource_id),
+    op: text(row.op),
+    payload: typeof row.payload === 'string' ? row.payload : null,
+    blobHash: typeof row.blob_hash === 'string' ? row.blob_hash : null,
+    diffText: typeof row.diff_text === 'string' ? row.diff_text : null,
+    isFull: Number(row.is_full) === 1,
+  }
+}
+
+function rowToAudit(row: Record<string, unknown>): StoredAudit {
+  return {
+    id: Number(row.id),
+    createdAt: Number(row.created_at),
+    source: text(row.source),
+    actorKind: text(row.actor_kind),
+    actorId: text(row.actor_id),
+    actorName: text(row.actor_name),
+    action: text(row.action),
+    method: text(row.method),
+    path: text(row.path),
+    resource: typeof row.resource === 'string' ? row.resource : null,
+    resourceId: typeof row.resource_id === 'string' ? row.resource_id : null,
+    querySummary: typeof row.query_summary === 'string' ? row.query_summary : null,
+    status: Number(row.status),
+    rev: row.rev == null ? null : Number(row.rev),
+    ip: typeof row.ip === 'string' ? row.ip : null,
+  }
 }

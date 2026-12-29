@@ -42,7 +42,7 @@ import {
   type Task,
 } from './domain'
 import { pageIdsIn, stripPageLink } from './pageRef'
-import { loadTasks, saveCategories, saveGroups, saveTasks } from './persistence'
+import { loadTasks, pollSync, reloadTasks, saveCategories, saveGroups, saveTasks, sealHistory } from './persistence'
 import { BoardIcon, PlusIcon, SearchIcon, TableIcon } from './icons'
 
 type Toast = { message: string; undo?: () => void }
@@ -91,6 +91,11 @@ export default function App() {
   const [bootError, setBootError] = useState('')
   const [bootAttempt, setBootAttempt] = useState(0)
   const hydrated = useRef(false)
+  const revRef = useRef(0)
+  const dirtyRef = useRef(false)
+  const applyingRemote = useRef(false)
+  const saveTimer = useRef(0)
+  const sealTimer = useRef(0)
   const [view, setView] = useState<ViewMode>('board')
   const [surface, setSurface] = useState<Surface>(readSurface)
   const [sort, setSort] = useState<SortState>({ key: null, dir: 'asc' })
@@ -112,6 +117,7 @@ export default function App() {
       .then((loaded) => {
         if (ignore) return
         hydrated.current = true
+        revRef.current = loaded.rev
         setTasks(loaded.tasks)
         setGroups(loaded.groups)
         setCategories(loaded.categories)
@@ -127,25 +133,98 @@ export default function App() {
   }, [bootAttempt])
 
   useEffect(() => {
-    if (!hydrated.current) return
-    saveTasks(sanitizeTaskRefs(tasks)).catch(() => {
-      setToast({ message: '没能写入本机数据库' })
-    })
+    if (!hydrated.current || applyingRemote.current) return
+    dirtyRef.current = true
+    window.clearTimeout(saveTimer.current)
+    window.clearTimeout(sealTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      saveTasks(sanitizeTaskRefs(tasks), true)
+        .then((rev) => {
+          revRef.current = rev
+          dirtyRef.current = false
+        })
+        .catch(() => {
+          setToast({ message: '没能写入本机数据库' })
+        })
+    }, 400)
+    sealTimer.current = window.setTimeout(() => {
+      sealHistory()
+        .then((rev) => {
+          revRef.current = rev
+        })
+        .catch(() => undefined)
+    }, 3000)
+    return () => {
+      window.clearTimeout(saveTimer.current)
+    }
   }, [tasks])
 
   useEffect(() => {
-    if (!hydrated.current) return
-    saveGroups(groups).catch(() => {
+    if (!hydrated.current || applyingRemote.current) return
+    saveGroups(groups, true).catch(() => {
       setToast({ message: '没能写入本机数据库' })
     })
   }, [groups])
 
   useEffect(() => {
-    if (!hydrated.current) return
-    saveCategories(categories).catch(() => {
+    if (!hydrated.current || applyingRemote.current) return
+    saveCategories(categories, true).catch(() => {
       setToast({ message: '没能写入本机数据库' })
     })
   }, [categories])
+
+  useEffect(() => {
+    if (!ready) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      pollSync(revRef.current)
+        .then(async (sync) => {
+          if (!sync.changed) return
+          if (dirtyRef.current || openId || surface === 'logs') {
+            setToast({
+              message: '外部已修改',
+              undo: () => {
+                applyingRemote.current = true
+                reloadTasks()
+                  .then((loaded) => {
+                    revRef.current = loaded.rev
+                    setTasks(loaded.tasks)
+                    setGroups(loaded.groups)
+                    setCategories(loaded.categories)
+                    dirtyRef.current = false
+                  })
+                  .finally(() => {
+                    applyingRemote.current = false
+                  })
+              },
+            })
+            return
+          }
+          applyingRemote.current = true
+          try {
+            const loaded = await reloadTasks()
+            revRef.current = loaded.rev
+            setTasks(loaded.tasks)
+            setGroups(loaded.groups)
+            setCategories(loaded.categories)
+          } finally {
+            window.setTimeout(() => {
+              applyingRemote.current = false
+            }, 0)
+          }
+        })
+        .catch(() => undefined)
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [openId, ready, surface])
+
+  useEffect(() => {
+    function seal() {
+      sealHistory().catch(() => undefined)
+    }
+    window.addEventListener('pagehide', seal)
+    return () => window.removeEventListener('pagehide', seal)
+  }, [])
 
   const openTaskRecord = tasks.find((task) => task.id === openId) ?? null
 
@@ -820,7 +899,7 @@ export default function App() {
             <p>{toast.message}</p>
             {toast.undo && (
               <button type="button" onClick={toast.undo}>
-                撤销
+                {toast.message === '外部已修改' ? '重新加载' : '撤销'}
               </button>
             )}
           </div>

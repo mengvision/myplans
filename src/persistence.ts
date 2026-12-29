@@ -3,9 +3,11 @@ import { apiFetch } from './session.ts'
 import { defaultCategories, defaultGroups, type CategoryItem, type Group, type Task } from './domain'
 import { materializePageRefs } from './pageRef'
 
-export type Workspace = { tasks: Task[]; groups: Group[]; categories: CategoryItem[] }
+export type Workspace = { tasks: Task[]; groups: Group[]; categories: CategoryItem[]; rev: number }
 
 let pending: Promise<Workspace> | null = null
+let lastSaved: Task[] = []
+let lastOrder: string[] = []
 
 export function loadTasks(): Promise<Workspace> {
   pending ??= readOrImport().catch((error: unknown) => {
@@ -15,35 +17,79 @@ export function loadTasks(): Promise<Workspace> {
   return pending
 }
 
-export async function saveTasks(tasks: Task[]): Promise<void> {
-  const response = await apiFetch('/api/tasks', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(tasks),
-  })
-  if (!response.ok) throw new Error('没能写入本机数据库')
+export async function saveTasks(tasks: Task[], live = true): Promise<number> {
+  const headers = liveHeaders(live, 'save-tasks')
+  const previous = new Map(lastSaved.map((task) => [task.id, task]))
+  const nextIds = new Set(tasks.map((task) => task.id))
+  for (const task of lastSaved) {
+    if (nextIds.has(task.id)) continue
+    await send(itemPath(task), { method: 'DELETE', headers })
+  }
+  for (const task of tasks) {
+    const before = previous.get(task.id)
+    if (!before) {
+      if (task.category === 'log') {
+        await send('/api/daily', { method: 'PATCH', headers, body: JSON.stringify({ body: task.body, title: task.title }) })
+      } else {
+        await send(collectionPath(task), { method: 'POST', headers, body: JSON.stringify(task) })
+      }
+      continue
+    }
+    if (sameTask(before, task)) continue
+    await send(itemPath(task), { method: 'PATCH', headers, body: JSON.stringify(task) })
+  }
+  const order = tasks.map((task) => task.id)
+  if (order.join('\n') !== lastOrder.join('\n')) {
+    await send('/api/order', { method: 'PUT', headers, body: JSON.stringify({ ids: order }) })
+  }
+  lastSaved = tasks.map((task) => ({ ...task, tags: [...task.tags], refs: [...task.refs] }))
+  lastOrder = order
+  return currentRev()
 }
 
-export async function saveCategories(categories: CategoryItem[]): Promise<void> {
-  const response = await apiFetch('/api/categories', {
+export async function saveCategories(categories: CategoryItem[], live = true): Promise<void> {
+  await send('/api/categories', {
     method: 'PUT',
-    headers: { 'content-type': 'application/json' },
+    headers: liveHeaders(live, 'save-categories'),
     body: JSON.stringify(categories),
   })
-  if (!response.ok) throw new Error('没能写入本机数据库')
 }
 
-export async function saveGroups(groups: Group[]): Promise<void> {
-  const response = await apiFetch('/api/groups', {
+export async function saveGroups(groups: Group[], live = true): Promise<void> {
+  await send('/api/groups', {
     method: 'PUT',
-    headers: { 'content-type': 'application/json' },
+    headers: liveHeaders(live, 'save-groups'),
     body: JSON.stringify(groups),
   })
-  if (!response.ok) throw new Error('没能写入本机数据库')
+}
+
+export async function sealHistory(): Promise<number> {
+  const response = await apiFetch('/api/history/seal', {
+    method: 'POST',
+    headers: { 'x-myplans-action': 'seal-history' },
+  })
+  if (!response.ok) throw new Error('没能封存版本')
+  const payload: unknown = await response.json()
+  return isRecord(payload) && typeof payload.rev === 'number' ? payload.rev : 0
+}
+
+export async function pollSync(since: number): Promise<{ rev: number; changed: boolean }> {
+  const response = await apiFetch(`/api/sync?since=${since}`)
+  if (!response.ok) throw new Error('没能同步')
+  const payload: unknown = await response.json()
+  if (!isRecord(payload) || typeof payload.rev !== 'number' || typeof payload.changed !== 'boolean') {
+    throw new Error('同步结果无法识别')
+  }
+  return { rev: payload.rev, changed: payload.changed }
+}
+
+export async function reloadTasks(): Promise<Workspace> {
+  pending = null
+  return loadTasks()
 }
 
 async function readOrImport(): Promise<Workspace> {
-  const response = await apiFetch('/api/tasks')
+  const response = await apiFetch('/api/tasks', { headers: { 'x-myplans-action': 'open-workspace' } })
   if (!response.ok) throw new Error('读取本机数据库失败')
   const payload: unknown = await response.json()
   if (!isRecord(payload) || typeof payload.initialized !== 'boolean') {
@@ -51,11 +97,63 @@ async function readOrImport(): Promise<Workspace> {
   }
   const groups = groupsFromPayload(payload.groups)
   const categories = categoriesFromPayload(payload.categories)
-  if (payload.initialized) return { tasks: materializePageRefs(tasksFromPayload(payload.tasks)), groups, categories }
+  const rev = typeof payload.rev === 'number' ? payload.rev : 0
+  if (payload.initialized) {
+    const tasks = materializePageRefs(tasksFromPayload(payload.tasks))
+    remember(tasks)
+    return { tasks, groups, categories, rev }
+  }
   const initial = materializePageRefs(readLegacyTasks() ?? cloneTasks(seedTasks))
-  await saveTasks(initial)
+  await saveTasks(initial, false)
   clearLegacyTasks()
-  return { tasks: initial, groups, categories }
+  return { tasks: initial, groups, categories, rev: await currentRev() }
+}
+
+function remember(tasks: Task[]) {
+  lastSaved = tasks.map((task) => ({ ...task, tags: [...task.tags], refs: [...task.refs] }))
+  lastOrder = tasks.map((task) => task.id)
+}
+
+async function currentRev(): Promise<number> {
+  const sync = await pollSync(-1)
+  return sync.rev
+}
+
+async function send(url: string, init: RequestInit) {
+  const response = await apiFetch(url, init)
+  if (!response.ok) throw new Error('没能写入本机数据库')
+}
+
+function liveHeaders(live: boolean, action: string): HeadersInit {
+  return {
+    'content-type': 'application/json',
+    'x-myplans-action': action,
+    ...(live ? { 'x-myplans-seal': 'live' } : {}),
+  }
+}
+
+function collectionPath(task: Task): string {
+  if (task.category === 'note') return '/api/notes'
+  if (task.category === 'draft') return '/api/drafts'
+  if (task.category === 'log') return '/api/daily'
+  return '/api/plans'
+}
+
+function itemPath(task: Task): string {
+  if (task.category === 'log') return '/api/daily'
+  return `${collectionPath(task)}/${encodeURIComponent(task.id)}`
+}
+
+function sameTask(a: Task, b: Task): boolean {
+  return (
+    a.title === b.title &&
+    a.body === b.body &&
+    a.due === b.due &&
+    a.status === b.status &&
+    a.category === b.category &&
+    a.tags.join('\0') === b.tags.join('\0') &&
+    a.refs.join('\0') === b.refs.join('\0')
+  )
 }
 
 function tasksFromPayload(value: unknown): Task[] {

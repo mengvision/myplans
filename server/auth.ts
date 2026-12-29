@@ -1,5 +1,7 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { hasScope, type Actor } from './actor.ts'
+import { actorFromPat } from './pat.ts'
 import { openTaskStore } from './store.ts'
 
 const ACCESS_MS = 15 * 60 * 1000
@@ -107,13 +109,30 @@ export async function handleAuth(req: IncomingMessage, res: ServerResponse): Pro
   return true
 }
 
-export function requireAccess(req: IncomingMessage, res: ServerResponse): boolean {
+export function authenticate(req: IncomingMessage): Actor | null {
   const store = openTaskStore()
-  if (!accessUsername(req, store)) {
-    send(res, 401, { error: '需要登录' })
-    return false
+  const header = req.headers.authorization
+  if (header?.startsWith('Bearer ')) {
+    const token = header.slice(7).trim()
+    const pat = actorFromPat(token)
+    if (pat) return pat
   }
-  return true
+  const username = accessUsername(req, store)
+  if (!username) return null
+  return { kind: 'session', id: username, name: username, scopes: 'all' }
+}
+
+export function requireAccess(req: IncomingMessage, res: ServerResponse, scope?: string): Actor | null {
+  const actor = authenticate(req)
+  if (!actor) {
+    send(res, 401, { error: '需要登录' })
+    return null
+  }
+  if (scope && !hasScope(actor, scope)) {
+    send(res, 403, { error: '没有这项权限' })
+    return null
+  }
+  return actor
 }
 
 function sendSession(req: IncomingMessage, res: ServerResponse, store: ReturnType<typeof openTaskStore>, username: string) {
